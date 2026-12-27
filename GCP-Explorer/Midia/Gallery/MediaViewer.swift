@@ -143,6 +143,7 @@ struct MediaViewer: View {
                 Text(library.details(for: i).recordedAt?.formatted(date: .abbreviated, time: .shortened) ?? "").font(.caption2).foregroundStyle(p.dim)
             }
             Spacer()
+            Button { app.tool = .assistant } label: { Label("Assistente", systemImage: "sparkles").font(.footnote.weight(.semibold)).padding(.horizontal, 13).frame(height: 34).foregroundStyle(.white).background(LinearGradient(colors: [Color(hex: 0x4a5be0), Color(hex: 0xb04fc4)], startPoint: .leading, endPoint: .trailing), in: Capsule()) }.buttonStyle(.plain).hoverEffect(.lift)
             if i.kind == .photo {
                 if library.entry(i) == nil { Button("Pessoas", systemImage: tagging ? "person.crop.square.badge.checkmark" : "person.crop.square") { tagging.toggle() }.frame(width: 44, height: 44).foregroundStyle(tagging ? p.accent : p.text) }
                 Button("Editar", systemImage: "slider.horizontal.3") { app.tool = .edit(i) }.frame(width: 44, height: 44).keyboardShortcut("e", modifiers: [])

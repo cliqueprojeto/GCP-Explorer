@@ -32,6 +32,7 @@ struct QuickTool: Identifiable {
             QuickTool(id: "sign", title: "Assinar PDF", icon: "signature", color: 0x3f6df6, group: .docs, fits: { $0.count == 1 && $0[0].ext == "pdf" }) { l in ex.editPDF(l.first, .sign) },
             QuickTool(id: "cert", title: "Assinatura digital A1", icon: "checkmark.seal.fill", color: 0x7b4fc4, group: .docs, fits: { !$0.isEmpty && $0.allSatisfy { $0.ext == "pdf" } }) { l in if l.isEmpty { Importer.shared.ask([.pdf]) { if let u = $0.first { PDFSession.start = .seal; ex.receive(u) } } } else { ex.sheet = .certificate(l) } },
             QuickTool(id: "cert.check", title: "Conferir assinaturas", icon: "seal.fill", color: 0x2fb457, group: .docs, fits: { $0.count == 1 && $0[0].ext == "pdf" }) { l in if let e = l.first { ex.local(e) { ex.sheet = .signatures($0) } } else { Importer.shared.ask([.pdf]) { if let u = $0.first { ex.sheet = .signatures(u) } } } },
+            QuickTool(id: "pdf.edit", title: "Editar PDF", icon: "character.cursor.ibeam", color: 0xe0484a, group: .docs, fits: { $0.count == 1 && $0[0].ext == "pdf" }) { l in ex.editPDF(l.first, .edit) },
             QuickTool(id: "annotate", title: "Anotar PDF", icon: "pencil.tip.crop.circle", color: 0xf2a33a, group: .docs, fits: { $0.count == 1 && $0[0].ext == "pdf" }) { l in ex.editPDF(l.first, .pen) },
             pdf(.merge, 0xf2773a), pdf(.split, 0xe0567a), pdf(.compress, 0x2fb457), pdf(.images, 0x34c7a0), pdf(.ocr, 0x8b6cf0), pdf(.toWord, 0x3f86f7), pdf(.office, 0x2b8fd6), pdf(.toImages, 0xe060c8), pdf(.toText, 0x6c7a99),
             pdf(.protect, 0xc79a4b), pdf(.unlock, 0xa3b13c), pdf(.watermark, 0x46b3d6), pdf(.numbers, 0x9a6bd0), pdf(.rotate, 0xd6694a), pdf(.flatten, 0x7d8597),
@@ -67,14 +68,15 @@ struct QuickTool: Identifiable {
             QuickTool(id: "wifi", title: "Enviar por Wi‑Fi", icon: "wifi", color: 0xaf6cf5, group: .files) { _ in ex.section = .wifi },
             QuickTool(id: "cloud", title: "Conectar nuvem", icon: "cloud.fill", color: 0x2f6bff, group: .files) { _ in ex.section = .accounts },
             QuickTool(id: "organize", title: "Organizar pastas", icon: "folder.badge.gearshape", color: 0x5b8def, group: .files) { _ in app.tool = .organizer },
-            QuickTool(id: "storage", title: "Duplicadas e espaço", icon: "chart.pie.fill", color: 0x46b3d6, group: .files) { _ in app.go(.storage); ex.section = .media },
+            QuickTool(id: "storage", title: "Otimizar espaço", icon: "chart.pie.fill", color: 0x46b3d6, group: .files) { _ in ex.section = .space },
         ]
         let read: ([FileEntry]) -> Bool = { l in !l.isEmpty && l.count <= 5 && l.allSatisfy { DocText.reads($0) } }
         o += [QuickTool(id: "ai", title: "Perguntar ao assistente", icon: "sparkles", color: 0x7b5cf5, group: .ai, fits: read) { ex.sheet = .assistant($0, nil) }]
         for t in DocTask.allCases { o.append(QuickTool(id: "ai." + t.rawValue, title: t.title, icon: t.icon, color: t.color, group: .ai, fits: read) { l in ex.sheet = .assistant(l, t) }) }
         return o
     }()
-    static func matching(_ l: [FileEntry]) -> [QuickTool] { l.isEmpty ? [] : list.filter { $0.fits?(l) == true } }
+    static func matching(_ l: [FileEntry]) -> [QuickTool] { l.isEmpty ? [] : visible.filter { $0.fits?(l) == true } }
+    static var visible: [QuickTool] { list.filter { HiddenTools.shared.shows($0.id) } }
 }
 
 /// Ferramentas fixadas no Início. Toque e segure para fixar ou tirar.
@@ -83,7 +85,7 @@ final class PinnedTools: ObservableObject {
     static let shared = PinnedTools()
     static let standard = ["scan", "sign", "pdf.merge", "import", "note", "audio.edit", "photo", "ai", "pdf.compress", "web", "wifi", "unzip"]
     @Published var ids: [String] = UserDefaults.standard.stringArray(forKey: "ex.tools") ?? standard { didSet { UserDefaults.standard.set(ids, forKey: "ex.tools") } }
-    var tools: [QuickTool] { ids.compactMap { i in QuickTool.list.first { $0.id == i } } }
+    var tools: [QuickTool] { ids.compactMap { i in QuickTool.visible.first { $0.id == i } } }
     func toggle(_ t: QuickTool) { if let i = ids.firstIndex(of: t.id) { ids.remove(at: i) } else { ids.append(t.id) } }
 }
 
@@ -100,7 +102,7 @@ struct ToolTile: View {
                 Text(L(tool.title)).font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2, reservesSpace: true).minimumScaleFactor(0.85)
             }.frame(maxWidth: .infinity).padding(.vertical, 12).padding(.horizontal, 6).background(p.surface, in: RoundedRectangle(cornerRadius: 18))
         }.buttonStyle(PressStyle()).hoverEffect(.lift)
-            .contextMenu { let on = pins.ids.contains(tool.id); Button(on ? "Tirar do Início" : "Fixar no Início", systemImage: on ? "pin.slash" : "pin") { withAnimation { pins.toggle(tool) } } }
+            .contextMenu { let on = pins.ids.contains(tool.id); Button(on ? "Tirar do Início" : "Fixar no Início", systemImage: on ? "pin.slash" : "pin") { withAnimation { pins.toggle(tool) } }; Button("Ocultar ferramenta", systemImage: "eye.slash") { withAnimation { HiddenTools.shared.set([tool.id], false) } } }
     }
 }
 struct ToolGrid: View {
@@ -108,16 +110,18 @@ struct ToolGrid: View {
     var body: some View { LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 170), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) { ForEach(tools) { ToolTile(tool: $0, files: files) } } }
 }
 struct AllToolsPage: View {
+    @ObservedObject private var hidden = HiddenTools.shared
     @State private var query = ""
     @Environment(\.palette) private var p
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
                 ForEach(QuickTool.Group.allCases) { g in
-                    let l = QuickTool.list.filter { $0.group == g && (query.isEmpty || L($0.title).localizedStandardContains(query)) }
+                    let l = QuickTool.visible.filter { $0.group == g && (query.isEmpty || L($0.title).localizedStandardContains(query)) }
                     if !l.isEmpty { VStack(alignment: .leading, spacing: 12) { Text(L(g.rawValue)).font(.title3.bold()); ToolGrid(tools: l) } }
                 }
-                Text("Toque e segure uma ferramenta para fixar ou tirar do Início.").font(.footnote).foregroundStyle(p.dim)
+                Text("Toque e segure uma ferramenta para fixar no Início ou ocultar.").font(.footnote).foregroundStyle(p.dim)
+                if !hidden.ids.isEmpty { Button(L("Mostrar {0} ocultas", hidden.ids.count), systemImage: "eye") { withAnimation { hidden.ids = [] } }.buttonStyle(.gcp) }
             }.padding(24)
         }.background(p.background).searchable(text: $query, prompt: "Buscar ferramenta").navigationTitle("Ferramentas").navigationBarTitleDisplayMode(.inline)
     }
@@ -125,6 +129,7 @@ struct AllToolsPage: View {
 /// Faixa colorida que muda conforme os arquivos selecionados ou abertos.
 struct ContextStrip: View {
     let files: [FileEntry]
+    @ObservedObject private var hidden = HiddenTools.shared
     @Environment(\.palette) private var p
     var body: some View {
         let l = QuickTool.matching(files)

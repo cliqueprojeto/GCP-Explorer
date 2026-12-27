@@ -104,6 +104,33 @@ final class PDFRaw {
         guard let l = resolve(t["Length"])?.int, l >= 0, x.i + l <= d.count else { return (o, nil) }
         return (o, Array(d[x.i..<(x.i + l)]))
     }
+    /// Fluxo com o dicionário e o conteúdo ainda codificado.
+    func stream(_ n: Int) -> (dict: [String: Obj], raw: [UInt8])? { guard case .at(let o, _)? = places[n], let (h, b) = indirect(o, expect: n), let t = h.dict, let b else { return nil }; return (t, b) }
+    func content(_ n: Int) -> [UInt8]? { guard var (t, b) = stream(n) else { return nil }; t["Filter"] = resolve(t["Filter"]); t["DecodeParms"] = resolve(t["DecodeParms"]); return try? Self.decode(b, t) }
+    /// Página com os recursos herdados dos grupos.
+    func pageParts(_ index: Int) -> (id: Int, dict: [String: Obj], resources: [String: Obj])? {
+        guard let (n, d) = page(index) else { return nil }
+        var at: [String: Obj]? = d, seen = 0; while let a = at, seen < 40 { if let r = resolve(a["Resources"])?.dict { return (n, d, r) }; at = resolve(a["Parent"])?.dict; seen += 1 }
+        return (n, d, [:])
+    }
+    /// Acrescenta objetos no fim do arquivo, com a tabela que aponta para eles.
+    func appending(_ body: [(id: Int, text: String, stream: [UInt8]?)]) -> Data {
+        func bytes(_ s: String) -> [UInt8] { s.unicodeScalars.map { UInt8(truncatingIfNeeded: $0.value) } }
+        var out = d, offs: [(Int, Int)] = []; if out.last != 10 { out.append(10) }
+        for b in body { offs.append((b.id, out.count)); out += bytes("\(b.id) \(generation(b.id)) obj\n\(b.text)\n"); if let s = b.stream { out += bytes("stream\n"); out += s; out += bytes("\nendstream\n") }; out += bytes("endobj\n") }
+        offs.sort { $0.0 < $1.0 }
+        var next = max(size, (offs.last?.0 ?? 0) + 1), t = trailer.filter { ["Root", "Info", "ID"].contains($0.key) }; t["Prev"] = .num("\(start)"); let x = out.count
+        if streamed {
+            let me = next; next += 1; offs.append((me, x)); t["Size"] = .num("\(next)"); t["Type"] = .name("XRef"); t["W"] = .arr([.num("1"), .num("5"), .num("2")]); t["Index"] = .arr(offs.flatMap { [Obj.num("\($0.0)"), .num("1")] })
+            let rows = offs.flatMap { n, o -> [UInt8] in [1] + (0..<5).map { UInt8(o >> (8 * (4 - $0)) & 255) } + [UInt8(generation(n) >> 8 & 255), UInt8(generation(n) & 255)] }
+            t["Length"] = .num("\(rows.count)"); out += bytes("\(me) 0 obj\n\(Obj.dict(t).text)\nstream\n") + rows + bytes("\nendstream\nendobj\n")
+        } else {
+            t["Size"] = .num("\(next)"); out += bytes("xref\n")
+            for (n, o) in offs { out += bytes("\(n) 1\n\(String(format: "%010d %05d", o, generation(n))) n \n") }
+            out += bytes("trailer\n\(Obj.dict(t).text)\n")
+        }
+        out += bytes("startxref\n\(x)\n%%EOF\n"); return Data(out)
+    }
     func generation(_ n: Int) -> Int { if case .at(_, let g) = places[n] { return g }; return 0 }
     func object(_ n: Int) -> Obj? {
         switch places[n] {
@@ -143,9 +170,43 @@ final class PDFRaw {
     }
 
     static func decode(_ b: [UInt8], _ t: [String: Obj]) throws -> [UInt8] {
-        var f = t["Filter"], p = t["DecodeParms"]; if let a = f?.array { guard a.count <= 1 else { throw Failure.broken }; f = a.first; p = p?.array?.first ?? p }
-        guard let f else { return b }; guard f.name == "FlateDecode" else { throw Failure.broken }
-        let o = try inflate(b); guard let pd = p?.dict, let k = pd["Predictor"]?.int, k >= 10 else { return o }
+        let f = t["Filter"].map { $0.array ?? [$0] } ?? [], p = t["DecodeParms"].map { $0.array ?? [$0] } ?? []; var o = b
+        for (i, k) in f.enumerated() {
+            switch k.name {
+            case "FlateDecode", "Fl": o = try flate(o, i < p.count ? p[i].dict : nil)
+            case "ASCII85Decode", "A85": o = ascii85(o)
+            case "ASCIIHexDecode", "AHx": o = Obj.raw("<" + String(String.UnicodeScalarView(o.prefix { $0 != 62 }.map { UnicodeScalar($0) })) + ">").bytes ?? []
+            case "LZWDecode", "LZW": o = lzw(o, early: i < p.count ? p[i].dict?["EarlyChange"]?.int ?? 1 : 1)
+            default: throw Failure.broken
+            }
+        }
+        return o
+    }
+    private static func ascii85(_ b: [UInt8]) -> [UInt8] {
+        var o: [UInt8] = [], g: [UInt32] = []
+        for c in b {
+            if c == 126 { break }; if c == 122, g.isEmpty { o += [0, 0, 0, 0]; continue }; guard (33...117).contains(c) else { continue }
+            g.append(UInt32(c - 33)); if g.count == 5 { let v = g.reduce(UInt32(0)) { $0 &* 85 &+ $1 }; o += [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)]; g = [] }
+        }
+        if g.count > 1 { let n = g.count - 1; while g.count < 5 { g.append(84) }; let v = g.reduce(UInt32(0)) { $0 &* 85 &+ $1 }; o += [UInt8(v >> 24), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255)].prefix(n) }
+        return o
+    }
+    private static func lzw(_ b: [UInt8], early: Int) -> [UInt8] {
+        var o: [UInt8] = [], table: [[UInt8]] = [], width = 9, acc = 0, bits = 0, last: [UInt8]?
+        func fresh() -> [[UInt8]] { (0..<256).map { [UInt8($0)] } + [[], []] }
+        table = fresh()
+        for c in b {
+            acc = (acc << 8 | Int(c)) & 0xFFFFFF; bits += 8; guard bits >= width else { continue }
+            let k = acc >> (bits - width) & (1 << width - 1); bits -= width
+            if k == 257 { break }; if k == 256 { table = fresh(); width = 9; last = nil; continue }
+            guard k <= table.count, last != nil || k < 256 else { break }
+            let e = k < table.count ? table[k] : last! + [last![0]]; o += e; if let l = last { table.append(l + [e[0]]) }; last = e
+            let n = table.count + early; width = n >= 2048 ? 12 : n >= 1024 ? 11 : n >= 512 ? 10 : 9
+        }
+        return o
+    }
+    private static func flate(_ b: [UInt8], _ pd: [String: Obj]?) throws -> [UInt8] {
+        let o = try inflate(b); guard let pd, let k = pd["Predictor"]?.int, k >= 10 else { return o }
         let c = max(1, (pd["Columns"]?.int ?? 1) * (pd["Colors"]?.int ?? 1) * (pd["BitsPerComponent"]?.int ?? 8) / 8), bpp = max(1, (pd["Colors"]?.int ?? 1) * (pd["BitsPerComponent"]?.int ?? 8) / 8)
         var out: [UInt8] = [], last = [UInt8](repeating: 0, count: c), i = 0; out.reserveCapacity(o.count)
         while i + c < o.count + 0 || i + c + 1 == o.count {
@@ -173,14 +234,14 @@ final class PDFRaw {
     }
     static func deflate(_ b: [UInt8]) -> [UInt8] { var n = compressBound(uLong(b.count)), o = [UInt8](repeating: 0, count: Int(n)); guard compress2(&o, &n, b, uLong(b.count), 9) == Z_OK else { return [] }; return Array(o[0..<Int(n)]) }
 
-    private struct Lex {
+    struct Lex {
         let b: [UInt8]; var i: Int, depth = 0
         init(_ b: [UInt8], _ i: Int) { self.b = b; self.i = i }
         static func blank(_ c: UInt8) -> Bool { c == 32 || c == 10 || c == 13 || c == 9 || c == 12 || c == 0 }
         static func mark(_ c: UInt8) -> Bool { [40, 41, 60, 62, 91, 93, 123, 125, 47, 37].contains(c) }
         mutating func space() { while i < b.count { if Self.blank(b[i]) { i += 1 } else if b[i] == 37 { while i < b.count, b[i] != 10, b[i] != 13 { i += 1 } } else { break } } }
         mutating func take(_ s: String) -> Bool { let p = Array(s.utf8); guard i + p.count <= b.count, b[i..<(i + p.count)].elementsEqual(p) else { return false }; i += p.count; return true }
-        private func latin(_ r: Range<Int>) -> String { String(String.UnicodeScalarView(b[r].map { UnicodeScalar($0) })) }
+        func latin(_ r: Range<Int>) -> String { String(String.UnicodeScalarView(b[r].map { UnicodeScalar($0) })) }
         mutating func object(refs: Bool = true) -> Obj {
             space(); guard i < b.count, depth < 200 else { return .null }; depth += 1; defer { depth -= 1 }
             let s = i

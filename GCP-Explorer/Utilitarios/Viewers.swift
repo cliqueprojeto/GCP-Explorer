@@ -48,6 +48,7 @@ struct TextEditorView: View {
         .confirmationDialog("Salvar as alterações?", isPresented: $closing, titleVisibility: .visible) { Button("Salvar") { save(true) }; Button("Descartar", role: .destructive) { dismiss() } }
         .alert("Não foi possível salvar", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) {} } message: { Text(error ?? "") }
         .interactiveDismissDisabled()
+        .onChange(of: text != original) { Explorer.shared.unsaved = text != original }
     }
     private var rendered: AttributedString { (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text) }
     private func save(_ close: Bool) {

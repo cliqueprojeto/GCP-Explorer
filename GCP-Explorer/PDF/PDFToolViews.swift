@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct PDFToolsPage: View {
     @ObservedObject private var ex = Explorer.shared
+    @ObservedObject private var hidden = HiddenTools.shared
     @Environment(\.palette) private var p
     @State private var scanning = false
     private let groups: [(String, [PDFTool])] = [("Organizar", [.merge, .split, .compress, .rotate, .numbers, .watermark]), ("Converter", [.images, .office, .toImages, .toWord, .toText, .ocr]), ("Proteger", [.protect, .unlock, .flatten])]
@@ -18,24 +19,30 @@ struct PDFToolsPage: View {
                     }
                     .padding(20).foregroundStyle(.white).background(LinearGradient(colors: [Color(hex: 0xff5a52), Color(hex: 0xb83280)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 20))
                 }.buttonStyle(PressStyle())
-                ForEach(groups, id: \.0) { g in
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(L(g.0)).font(.headline)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
-                            ForEach(g.1) { t in
-                                Button { ex.sheet = .pdfTool(t, []) } label: {
-                                    HStack(alignment: .top, spacing: 12) {
-                                        Image(systemName: t.icon).font(.title3).foregroundStyle(FileKind.pdf.color).frame(width: 40, height: 40).background(FileKind.pdf.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
-                                        VStack(alignment: .leading, spacing: 3) { Text(L(t.title)).font(.subheadline.weight(.semibold)); Text(L(t.hint)).font(.caption).foregroundStyle(p.dim).multilineTextAlignment(.leading) }
-                                        Spacer(minLength: 0)
-                                    }.padding(14).frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading).background(p.surface, in: RoundedRectangle(cornerRadius: 16))
-                                }.buttonStyle(PressStyle())
-                            }
-                        }
-                    }
-                }
+                section("Editar e assinar", ["pdf.edit", "annotate", "sign", "cert", "cert.check"].compactMap { i in QuickTool.visible.first { $0.id == i } }.map { t in Card(id: t.id, title: t.title, hint: Self.hints[t.id] ?? "", icon: t.icon, color: Color(hex: t.color)) { t.run([]) } })
+                ForEach(groups, id: \.0) { g in section(g.0, g.1.filter { hidden.shows("pdf." + $0.rawValue) }.map { t in Card(id: t.id, title: t.title, hint: t.hint, icon: t.icon, color: FileKind.pdf.color) { ex.sheet = .pdfTool(t, []) } }) }
             }.padding(20)
         }.background(p.background).navigationTitle("Ferramentas de PDF")
+    }
+    private struct Card: Identifiable { let id: String, title: String, hint: String, icon: String, color: Color, run: () -> Void }
+    private static let hints = ["pdf.edit": "Muda o texto e as imagens originais da página", "annotate": "Caneta, marcador, notas e texto por cima", "sign": "Desenhe ou use uma assinatura salva", "cert": "Certificado .pfx ou .p12, com validade jurídica", "cert.check": "Mostra quem assinou e se o arquivo mudou"]
+    @ViewBuilder private func section(_ name: String, _ l: [Card]) -> some View {
+        if !l.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L(name)).font(.headline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                    ForEach(l) { t in
+                        Button(action: t.run) {
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: t.icon).font(.title3).foregroundStyle(t.color).frame(width: 40, height: 40).background(t.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                                VStack(alignment: .leading, spacing: 3) { Text(L(t.title)).font(.subheadline.weight(.semibold)); Text(L(t.hint)).font(.caption).foregroundStyle(p.dim).multilineTextAlignment(.leading) }
+                                Spacer(minLength: 0)
+                            }.padding(14).frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading).background(p.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }.buttonStyle(PressStyle())
+                    }
+                }
+            }
+        }
     }
 }
 

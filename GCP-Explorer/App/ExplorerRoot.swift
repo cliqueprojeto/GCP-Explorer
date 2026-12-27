@@ -46,6 +46,7 @@ struct ExplorerRoot: View {
         NavigationSplitView(columnVisibility: $columns) { ExplorerSidebar(library: library) { if narrow { withAnimation { columns = .detailOnly } } }.navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 330) }
         detail: {
             NavigationStack(path: $path) { page(ex.section).barTheme().navigationDestination(for: AppPage.self) { $0.barTheme() } }.id(stackID).onChange(of: stackID) { path = [] }.roomy().safeAreaInset(edge: .bottom, spacing: 0) { mini }
+                .modifier(AssistantDock(files: [], shows: [.home, .files, .tools, .pdf, .space].contains(ex.section) || isTag, open: $ex.assistant, lift: music.current == nil ? 18 : 84))
         }
             .onGeometryChange(for: Bool.self) { $0.size.width < 1000 || $0.size.width < $0.size.height } action: { narrow = $0; columns = $0 ? .detailOnly : .all }
     }
@@ -56,7 +57,7 @@ struct ExplorerRoot: View {
     private var tabs: some View {
         TabView(selection: Binding(get: { compactTab }, set: { ex.section = $0 })) {
             NavigationStack { HomeView(library: library).barTheme() }.safeAreaInset(edge: .bottom, spacing: 0) { mini }.tabItem { Label("Início", systemImage: "house") }.tag(Explorer.Section.home)
-            NavigationStack { page([.files, .trash, .browser, .wifi, .transfers, .accounts, .tools].contains(ex.section) || isTag ? ex.section : .files).navigationDestination(for: AppPage.self) { $0 } }.safeAreaInset(edge: .bottom, spacing: 0) { mini }.tabItem { Label("Arquivos", systemImage: "folder") }.tag(Explorer.Section.files)
+            NavigationStack { page([.files, .trash, .browser, .wifi, .transfers, .accounts, .tools, .space].contains(ex.section) || isTag ? ex.section : .files).navigationDestination(for: AppPage.self) { $0 } }.safeAreaInset(edge: .bottom, spacing: 0) { mini }.tabItem { Label("Arquivos", systemImage: "folder") }.tag(Explorer.Section.files)
             NavigationStack { PDFToolsPage() }.tabItem { Label("PDF", systemImage: "doc.richtext") }.tag(Explorer.Section.pdf)
             NavigationStack { MediaHub(library: library, music: music) }.tabItem { Label("Mídia", systemImage: "play.square.stack") }.tag(Explorer.Section.media)
             NavigationStack { ExplorerSettings(library: library).navigationDestination(for: AppPage.self) { $0 } }.tabItem { Label("Configurações", systemImage: "gearshape") }.tag(Explorer.Section.settings)
@@ -79,6 +80,7 @@ struct ExplorerRoot: View {
         case .accounts: ConnectView()
         case .settings: ExplorerSettings(library: library)
         case .tools: AllToolsPage()
+        case .space: SpacePage()
         }
     }
 }
@@ -115,7 +117,14 @@ private struct PlacesMenu: View {
 
 struct ScreenView: View {
     let screen: Explorer.Screen
+    @State private var assistant = false
+    @Environment(\.horizontalSizeClass) private var width
+    /// O Assistente fica à mão com qualquer arquivo aberto, já sabendo qual é ele.
     var body: some View {
+        let e: FileEntry? = switch screen { case .pdf(let e, _), .text(let e, _), .player(let e, _), .look(let e, _, _): e; case .scan: nil }
+        page.modifier(AssistantDock(files: e.map { [$0] } ?? [], shows: e != nil, open: $assistant, lift: width == .regular ? 18 : 86)).onDisappear { Explorer.shared.unsaved = false }
+    }
+    @ViewBuilder private var page: some View {
         switch screen {
         case .pdf(let e, let u): PDFEditorView(entry: e, file: u)
         case .text(let e, let u): TextEditorView(entry: e, file: u)
@@ -131,6 +140,8 @@ struct SheetView: View {
         switch sheet {
         case .share(let u): ShareSheet(items: u)
         case .info(let e): FileInfoSheet(entry: e)
+        case .tags: NavigationStack { TagEditor { Explorer.shared.sheet = nil } }
+        case .folderLook(let l): FolderLookSheet(folders: l)
         case .pdfTool(let t, let u): PDFToolSheet(tool: t, files: u)
         case .connect: NavigationStack { ConnectView { Explorer.shared.sheet = nil }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fechar") { Explorer.shared.sheet = nil } } } }
         case .pickFolder(let t, let f): FolderPickerSheet(title: t, done: f)
@@ -153,6 +164,7 @@ struct ExplorerSidebar: View {
     @ObservedObject private var places = Places.shared
     @ObservedObject private var accounts = CloudAccounts.shared
     @ObservedObject private var transfers = Transfers.shared
+    @Environment(\.horizontalSizeClass) private var width
     @Environment(\.palette) private var p
     @State private var linking = false
     @State private var unlinking: Places.Linked?
@@ -160,22 +172,24 @@ struct ExplorerSidebar: View {
         List {
             Section { go("Início", "house.fill", .home); place(places.app.root, UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone") }
             Section("Locais") {
-                ForEach(places.linked) { f in place(FolderRef(source: f.id, path: "", name: f.name), places.reachable(f) ? "externaldrive.fill" : "externaldrive.badge.xmark").contextMenu { Button("Desvincular pasta", systemImage: "xmark", role: .destructive) { unlinking = f } } }
-                ForEach(accounts.list) { a in place(FolderRef(source: a.id, path: "", name: a.title), a.kind.icon, Color(hex: a.kind.tint)) }
+                ForEach(places.linked) { f in place(FolderRef(source: f.id, path: "", name: f.name), places.reachable(f) ? "externaldrive.fill" : "externaldrive.badge.xmark").contextMenu { RootMenu(root: FolderRef(source: f.id, path: "", name: f.name)); Divider(); Button("Desvincular pasta", systemImage: "xmark", role: .destructive) { unlinking = f } } }
+                ForEach(accounts.list) { a in place(FolderRef(source: a.id, path: "", name: a.title), a.kind.icon, Color(hex: a.kind.tint)).contextMenu { RootMenu(root: FolderRef(source: a.id, path: "", name: a.title)) } }
                 row("Conectar nuvem", "plus.circle.fill", ex.section == .accounts, nil, p.accent) { ex.section = .accounts }
                 row("Vincular pasta", "externaldrive.badge.plus", false) { linking = true }
             }
-            if !places.favorites.isEmpty { Section("Favoritos") { ForEach(places.favorites) { m in Button { picked(); MarkList.open(m) } label: { label(m.name, m.folder ? "folder.fill" : FileKind.of((m.name as NSString).pathExtension.lowercased()).icon, false, nil, Color(hex: 0xf2c230)) }.buttonStyle(.plain).contextMenu { Button("Remover dos favoritos", systemImage: "star.slash") { places.removeFavorite(m) } } } } }
+            if !places.favorites.isEmpty { Section("Favoritos") { ForEach(places.favorites) { m in Button { picked(); MarkList.open(m) } label: { label(m.name, m.folder ? "folder.fill" : FileKind.of((m.name as NSString).pathExtension.lowercased()).icon, false, nil, Color(hex: 0xf2c230)) }.buttonStyle(.plain).contextMenu { MarkMenu(mark: m) } } } }
             Section("Produtividade") {
-                go("Ferramentas", "square.grid.3x3.fill", .tools); row("Assistente", "sparkles", false, nil, p.accent) { ex.sheet = .assistant([], nil) }; go("Ferramentas de PDF", "doc.richtext.fill", .pdf); go("Navegador", "globe", .browser); go("Enviar por Wi‑Fi", "wifi", .wifi)
+                go("Ferramentas", "square.grid.3x3.fill", .tools); row("Assistente", "sparkles", false, nil, p.accent) { if width == .regular { withAnimation(.snappy) { ex.assistant.toggle() } } else { ex.sheet = .assistant([], nil) } }; go("Ferramentas de PDF", "doc.richtext.fill", .pdf); go("Navegador", "globe", .browser); go("Enviar por Wi‑Fi", "wifi", .wifi)
                 go("Transferências", "arrow.left.arrow.right", .transfers, transfers.running)
             }
             Section("Mídia") {
                 media("Galeria", "photo.stack.fill", .library); media("Músicas", "music.note", .music); media("Editor de Filmes", "film.fill", .film); media("Ferramentas", "wand.and.stars", .tools)
             }
-            let used = Places.Tag.allCases.filter { places.tags.values.contains($0) }
-            if !used.isEmpty { Section("Etiquetas") { ForEach(used) { t in row(t.name, "circle.fill", ex.section == .tagged(t), places.tags.values.filter { $0 == t }.count, t.color) { ex.section = .tagged(t) } } } }
-            Section { go("Lixeira", "trash", .trash); go("Configurações", "gearshape.fill", .settings) }
+            Section("Etiquetas") {
+                ForEach(places.tagList.filter { places.count($0.id) > 0 }) { t in row(t.title, "circle.fill", ex.section == .tagged(t.id), places.count(t.id), t.color) { ex.section = .tagged(t.id) }.contextMenu { Button("Editar etiquetas…", systemImage: "slider.horizontal.3") { ex.sheet = .tags } } }
+                row("Editar etiquetas", "tag", false) { ex.sheet = .tags }
+            }
+            Section { go("Armazenamento", "chart.pie.fill", .space); go("Lixeira", "trash", .trash); go("Configurações", "gearshape.fill", .settings) }
         }
         .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 46).scrollContentBackground(.hidden).background(p.panel).navigationTitle("GCP Explorer").navigationBarTitleDisplayMode(.inline).barTheme()
         .fileImporter(isPresented: $linking, allowedContentTypes: [.folder]) { r in do { let f = try places.link(r.get()); picked(); ex.show(f) } catch { library.error = error.localizedDescription } }
@@ -204,6 +218,7 @@ struct HomeView: View {
     @ObservedObject private var places = Places.shared
     @ObservedObject private var accounts = CloudAccounts.shared
     @ObservedObject private var pins = PinnedTools.shared
+    @ObservedObject private var hidden = HiddenTools.shared
     @Environment(\.palette) private var p
     @Environment(\.horizontalSizeClass) private var width
     @State private var free: Int64 = 0
@@ -223,7 +238,7 @@ struct HomeView: View {
                             Button { ex.show(f) } label: {
                                 HStack(spacing: 12) { Image(systemName: places.icon(f.source)).font(.title2).foregroundStyle(tint(f.source)).frame(width: 36); VStack(alignment: .leading, spacing: 2) { Text(places.title(f.source)).font(.subheadline.weight(.semibold)).lineLimit(1); Text(kind(f.source)).font(.caption).foregroundStyle(p.dim) }; Spacer(minLength: 0) }
                                     .padding(16).background(p.surface, in: RoundedRectangle(cornerRadius: 18))
-                            }.buttonStyle(PressStyle())
+                            }.buttonStyle(PressStyle()).contextMenu { RootMenu(root: f) }
                         }
                         Button { ex.section = .accounts } label: { HStack(spacing: 12) { Image(systemName: "plus").font(.title3.bold()).foregroundStyle(p.accent).frame(width: 36); Text("Conectar nuvem ou servidor").font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading); Spacer(minLength: 0) }.padding(16).frame(minHeight: 66).overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(p.accent.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))) }.buttonStyle(PressStyle())
                     }
@@ -234,7 +249,7 @@ struct HomeView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(places.recents.prefix(20)) { m in
-                                    Button { MarkList.open(m) } label: { VStack(spacing: 8) { FileIcon(entry: places.entry(m) ?? FileEntry(source: m.source, path: m.path, name: m.name, isFolder: false), size: 104); Text(m.name).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).frame(height: 32, alignment: .top) }.frame(width: 124).padding(10).background(p.surface, in: RoundedRectangle(cornerRadius: 18)) }.buttonStyle(PressStyle()).contextMenu { if let e = places.entry(m) { ContextMenuTools(files: [e]) } }
+                                    Button { MarkList.open(m) } label: { VStack(spacing: 8) { FileIcon(entry: places.entry(m) ?? FileEntry(source: m.source, path: m.path, name: m.name, isFolder: false), size: 104); Text(m.name).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).frame(height: 32, alignment: .top) }.frame(width: 124).padding(10).background(p.surface, in: RoundedRectangle(cornerRadius: 18)) }.buttonStyle(PressStyle()).contextMenu { MarkMenu(mark: m, recent: true) }
                                 }
                             }
                         }
@@ -266,6 +281,18 @@ struct HomeView: View {
     private func title(_ t: String) -> some View { Text(L(t)).font(.title3.bold()) }
 }
 
+/// Ações de um local: aparelho, pasta vinculada ou nuvem.
+struct RootMenu: View {
+    let root: FolderRef
+    @Environment(\.horizontalSizeClass) private var width
+    var body: some View {
+        let ex = Explorer.shared
+        Button("Abrir", systemImage: "arrow.up.forward.app") { ex.show(root) }
+        if width == .regular { Button("Abrir no outro painel", systemImage: "rectangle.split.2x1") { ex.dual = true; let o = ex.active === ex.left ? ex.right : ex.left; o.reset(root); ex.active = o; ex.section = .files } }
+        Button("Ver espaço ocupado", systemImage: "chart.pie") { SpaceModel.shared.scope = root.source; ex.section = .space }
+    }
+}
+
 struct ExplorerSettings: View {
     @ObservedObject var library: MediaLibrary
     @ObservedObject private var lock = AppLock.shared
@@ -286,6 +313,11 @@ struct ExplorerSettings: View {
             Section { Toggle("Bloquear com Face ID, Touch ID ou código", isOn: Binding(get: { lock.enabled }, set: { lock.turn($0) })) } header: { Text("Privacidade") } footer: { Text("O app não tem anúncios, rastreamento nem conta própria.") }
             Section("Conexões") { NavigationLink(value: AppPage.accounts)  { Label("Contas e pastas", systemImage: "cloud") } }
             Section { NavigationLink(value: AppPage.ai)  { Label("Chaves e modelos de IA", systemImage: "sparkles") } } header: { Text("Assistente") } footer: { Text("Opcional, com a sua própria chave. Há opções gratuitas.") }
+            Section("Personalizar") {
+                NavigationLink(value: AppPage.tools) { Label("Ferramentas visíveis", systemImage: "square.grid.2x2") }
+                NavigationLink(value: AppPage.tags) { Label("Etiquetas", systemImage: "tag") }
+                NavigationLink(value: AppPage.openers) { Label("Abrir com", systemImage: "arrow.up.forward.app") }
+            }
             Section("Mídia") { Button("Configurações de mídia", systemImage: "photo.stack") { AppState.shared.tool = .settings }; NavigationLink(value: AppPage.permissions)  { Label("Permissões e app padrão", systemImage: "hand.raised") } }
             Section("Armazenamento") { LabeledContent("Cópias temporárias da nuvem", value: cache.formatted(.byteCount(style: .file))); Button("Limpar cópias temporárias") { CloudCache.clear(); cache = 0 }.disabled(cache == 0) }
             Section("Sobre") {
@@ -302,12 +334,15 @@ struct ExplorerSettings: View {
 
 /// Subtelas abertas por valor, para a barra lateral poder fechá-las ao trocar de área.
 enum AppPage: Hashable, View {
-    case accounts, ai, permissions, sideStore, licenses, support, cloud(CloudKind)
+    case accounts, ai, permissions, tools, tags, openers, sideStore, licenses, support, cloud(CloudKind)
     var body: some View {
         switch self {
         case .accounts: AccountsView()
         case .ai: AISetupView()
         case .permissions: PermissionsView()
+        case .tools: ToolVisibilityPage()
+        case .tags: TagEditor()
+        case .openers: OpenersPage()
         case .sideStore: SideStoreGuide()
         case .licenses: AboutView()
         case .support: SupportView()

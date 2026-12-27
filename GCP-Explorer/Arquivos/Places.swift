@@ -14,24 +14,22 @@ final class Places: ObservableObject {
         init(_ e: FileEntry) { source = e.source; path = e.path; name = e.name; folder = e.isFolder; date = Date() }
         var ref: FolderRef { FolderRef(source: source, path: path, name: name) }
     }
-    enum Tag: String, Codable, CaseIterable, Identifiable {
-        case red, orange, yellow, green, blue, purple
-        var id: Self { self }
-        var name: String { switch self { case .red: "Urgente"; case .orange: "Pendente"; case .yellow: "Em revisão"; case .green: "Aprovado"; case .blue: "Referência"; case .purple: "Pessoal" } }
-        var color: Color { switch self { case .red: Color(hex: 0xff5a52); case .orange: Color(hex: 0xff9f0a); case .yellow: Color(hex: 0xf2c230); case .green: Color(hex: 0x34c759); case .blue: Color(hex: 0x3f8cff); case .purple: Color(hex: 0xaf6cf5) } }
-    }
-
     @Published private(set) var linked: [Linked] = [] { didSet { save(linked, "locais.pastas") } }
     @Published private(set) var favorites: [Mark] = [] { didSet { save(favorites, "locais.favoritos") } }
     @Published private(set) var recents: [Mark] = [] { didSet { save(recents, "locais.recentes") } }
-    @Published private(set) var tags: [String: Tag] = [:] { didSet { save(tags, "locais.etiquetas") } }
+    @Published private(set) var tags: [String: [String]] = [:] { didSet { save(tags, "locais.etiquetas") } }
     @Published private(set) var tagged: [Mark] = [] { didSet { save(tagged, "locais.etiquetados") } }
+    /// Etiquetas existentes, na ordem do usuário.
+    @Published private(set) var tagList: [FileTag] = [] { didSet { save(tagList, "locais.listaEtiquetas") } }
+    @Published private(set) var looks: [String: FolderLook] = [:] { didSet { save(looks, "locais.visual") } }
     @Published private(set) var sources: [String: any FileSource] = [:]
     let app = LocalSource(id: Places.appID, base: URL.documentsDirectory, title: UIDevice.current.userInterfaceIdiom == .pad ? L("Meu iPad") : L("Meu iPhone"))
 
     private init() {
         linked = load([Linked].self, "locais.pastas") ?? []; favorites = load([Mark].self, "locais.favoritos") ?? []; recents = load([Mark].self, "locais.recentes") ?? []
-        tags = load([String: Tag].self, "locais.etiquetas") ?? [:]; tagged = load([Mark].self, "locais.etiquetados") ?? []
+        tagList = load([FileTag].self, "locais.listaEtiquetas") ?? FileTag.standard; looks = load([String: FolderLook].self, "locais.visual") ?? [:]
+        // Até a 2.0.0 cada item tinha uma só etiqueta.
+        tags = load([String: [String]].self, "locais.etiquetas") ?? load([String: String].self, "locais.etiquetas")?.mapValues { [$0] } ?? [:]; tagged = load([Mark].self, "locais.etiquetados") ?? []
         sources[app.id] = app
         for f in linked { resolve(f) }
     }
@@ -42,7 +40,7 @@ final class Places: ObservableObject {
     func unregister(_ id: String) {
         sources[id] = nil
         favorites.removeAll { $0.source == id }; recents.removeAll { $0.source == id }; tagged.removeAll { $0.source == id }
-        tags = tags.filter { !$0.key.hasPrefix(id + "|") }
+        tags = tags.filter { !$0.key.hasPrefix(id + "|") }; looks = looks.filter { !$0.key.hasPrefix(id + "|") }
         Explorer.shared.sourceGone(id)
     }
     func source(_ id: String) throws -> any FileSource {
@@ -94,9 +92,40 @@ final class Places: ObservableObject {
     func removeFavorite(_ m: Mark) { favorites.removeAll { $0.id == m.id } }
     func touch(_ e: FileEntry) { recents = Array(([Mark(e)] + recents.filter { $0.id != e.id }).prefix(40)) }
     func clearRecents() { recents = [] }
-    func tag(_ list: [FileEntry], _ t: Tag?) {
-        for e in list { tags[e.id] = t; tagged.removeAll { $0.id == e.id }; if t != nil { tagged.append(Mark(e)) } }
+    func removeRecent(_ m: Mark) { recents.removeAll { $0.id == m.id } }
+    func tags(of id: String) -> [FileTag] { guard let l = tags[id] else { return [] }; return tagList.filter { l.contains($0.id) } }
+    func tag(_ id: String) -> FileTag? { tagList.first { $0.id == id } }
+    func count(_ id: String) -> Int { tags.values.reduce(0) { $0 + ($1.contains(id) ? 1 : 0) } }
+    func all(_ list: [FileEntry], have id: String) -> Bool { !list.isEmpty && list.allSatisfy { tags[$0.id]?.contains(id) == true } }
+    func toggle(_ id: String, _ list: [FileEntry]) { set(id, list, !all(list, have: id)) }
+    func set(_ id: String, _ list: [FileEntry], _ on: Bool) {
+        var t = tags, m = tagged
+        for e in list {
+            var l = (t[e.id] ?? []).filter { $0 != id }; if on { l.append(id) }
+            t[e.id] = l.isEmpty ? nil : l
+            if l.isEmpty { m.removeAll { $0.id == e.id } } else if !m.contains(where: { $0.id == e.id }) { m.append(Mark(e)) }
+        }
+        tags = t; tagged = m
     }
+    func clearTags(_ list: [FileEntry]) { let i = Set(list.map(\.id)); tags = tags.filter { !i.contains($0.key) }; tagged.removeAll { i.contains($0.id) } }
+    @discardableResult func addTag(_ name: String = "", _ hex: UInt32? = nil) -> String {
+        let free = FileTag.palette.first { h in !tagList.contains { $0.hex == h } } ?? FileTag.palette[tagList.count % FileTag.palette.count], t = FileTag(id: UUID().uuidString, name: name.isEmpty ? L("Nova etiqueta") : name, hex: hex ?? free); tagList.append(t); return t.id
+    }
+    func rename(_ id: String, _ name: String) { if let i = tagList.firstIndex(where: { $0.id == id }), tagList[i].title != name { tagList[i].name = String(name.prefix(40)) } }
+    func recolor(_ id: String, _ hex: UInt32) { if let i = tagList.firstIndex(where: { $0.id == id }) { tagList[i].hex = hex } }
+    func moveTags(_ f: IndexSet, _ to: Int) { tagList.move(fromOffsets: f, toOffset: to) }
+    func removeTag(_ id: String) {
+        tagList.removeAll { $0.id == id }; tags = tags.compactMapValues { let l = $0.filter { $0 != id }; return l.isEmpty ? nil : l }; tagged.removeAll { tags[$0.id] == nil }
+        for p in [Explorer.shared.left, Explorer.shared.right] { p.tagFilter.remove(id) }
+        if Explorer.shared.section == .tagged(id) { Explorer.shared.section = .files }
+    }
+    func resetTags() { let mine = tagList.filter { t in !FileTag.standard.contains { $0.id == t.id } }; tagList = FileTag.standard + mine }
+
+    // MARK: Visual das pastas
+
+    func setLook(_ list: [FileEntry], _ k: FolderLook) { var l = looks; for e in list where e.isFolder { l[e.id] = k.plain ? nil : k }; looks = l }
+    /// Cor escolhida; sem ela, a da primeira etiqueta; sem etiqueta, o azul do app.
+    func folderColor(_ id: String, custom: Bool = true) -> Color { (custom ? looks[id]?.hex : nil).map { Color(hex: $0) } ?? tags(of: id).first?.color ?? FileKind.folder.color }
     /// Um item renomeado ou movido leva junto favoritos, etiquetas e recentes.
     func moved(_ old: FileEntry, to new: FileEntry?) {
         func fix(_ m: Mark) -> Mark? {
@@ -109,6 +138,8 @@ final class Places: ObservableObject {
         var t = tags
         for m in tagged where fix(m) != m { let v = t.removeValue(forKey: m.id); if let n = fix(m) { t[n.id] = v } }
         tagged = tagged.compactMap(fix); tags = t
+        let k = old.id, inside = looks.filter { $0.key == k || $0.key.hasPrefix(k + "/") }
+        if !inside.isEmpty { var l = looks; for (i, v) in inside { l[i] = nil; if let new { l[new.id + i.dropFirst(k.count)] = v } }; looks = l }
     }
 
     /// Reencontra um item guardado; locais são conferidos no disco.

@@ -51,8 +51,10 @@ struct FileInfoSheet: View {
     let entry: FileEntry
     @State private var size: Int64?
     @State private var count: Int?
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.palette) private var p
     @ObservedObject private var places = Places.shared
+    @ObservedObject var openers = Openers.shared
     var body: some View {
         NavigationStack {
             List {
@@ -63,7 +65,14 @@ struct FileInfoSheet: View {
                 if let count { LabeledContent("Itens", value: "\(count)") }
                 if let d = entry.modified { LabeledContent("Modificado", value: d.formatted(.dateTime.day().month().year().hour().minute().locale(AppLanguage.locale))) }
                 LabeledContent("Local", value: places.title(entry.source))
-                if let t = places.tags[entry.id] { LabeledContent("Etiqueta") { Label(L(t.name), systemImage: "circle.fill").foregroundStyle(t.color) } }
+                if entry.isFolder { Section { Button("Personalizar cor e ícone…", systemImage: "paintpalette") { swap(.folderLook([entry])) } } } else { opening }
+                Section("Etiquetas") {
+                    ForEach(places.tagList) { t in
+                        let on = places.tags[entry.id]?.contains(t.id) == true
+                        Button { places.set(t.id, [entry], !on) } label: { HStack(spacing: 12) { Circle().fill(t.color).frame(width: 16, height: 16); Text(verbatim: t.title).foregroundStyle(p.text); Spacer(); if on { Image(systemName: "checkmark").fontWeight(.semibold) } } }.accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                    Button("Editar etiquetas…", systemImage: "slider.horizontal.3") { swap(.tags) }
+                }
             }.gcpForm().navigationTitle("Informações").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Concluir") { dismiss() } } }
         }
         .task {
@@ -71,6 +80,20 @@ struct FileInfoSheet: View {
             let r = await Task.detached { (FolderSize.of(u), (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil, options: .skipsHiddenFiles).count) ?? 0) }.value; size = r.0; count = r.1
         }
     }
+}
+
+extension FileInfoSheet {
+    /// Com o que abrir: agora ou sempre.
+    @ViewBuilder var opening: some View {
+        let now = openers.choice(entry)
+        Section {
+            Picker(selection: Binding(get: { now }, set: { openers.set($0, for: entry) })) { ForEach(Opener.options(entry)) { o in Label(L(o.title), systemImage: o.icon).tag(o) } } label: { Label(entry.ext.isEmpty ? L("Abrir com") : L("Abrir .{0} com", entry.ext), systemImage: "star.fill") }.disabled(entry.ext.isEmpty)
+            Menu { ForEach(Opener.options(entry)) { o in Button(L(o.title), systemImage: o.icon) { go { Explorer.shared.open(entry, with: o) } } } } label: { Label("Abrir só desta vez com…", systemImage: "arrow.up.forward.app") }
+            if let u = entry.url { Button("Mostrar no app Arquivos", systemImage: "folder") { OtherApps.reveal(u) } }
+        } header: { Text("Abrir com") } footer: { Text(now == .other ? "O iPadOS sempre pergunta qual app usar. O arquivo já abre nessa lista." : "A escolha vale para todos os arquivos deste tipo.") }
+    }
+    func swap(_ s: Explorer.Sheet) { go { Explorer.shared.sheet = s } }
+    func go(_ f: @escaping () -> Void) { dismiss(); Task { try? await Task.sleep(for: .milliseconds(650)); f() } }
 }
 
 struct FolderPickerSheet: View {
@@ -91,7 +114,7 @@ struct FolderPickerSheet: View {
                     Button { if pane.canUp { pane.up() } else { root = true } } label: { Label("Voltar", systemImage: "arrow.up.left") }
                     if pane.loading, pane.entries.isEmpty { ProgressView() }
                     if let e = pane.error { Text(e).foregroundStyle(.orange) }
-                    ForEach(pane.shown.filter(\.isFolder)) { e in Button { pane.open(e.folder) } label: { Label { Text(e.name).foregroundStyle(p.text) } icon: { Image(systemName: "folder.fill").foregroundStyle(FileKind.folder.color) } } }
+                    ForEach(pane.shown.filter(\.isFolder)) { e in Button { pane.open(e.folder) } label: { Label { Text(e.name).foregroundStyle(p.text) } icon: { FolderArt(color: places.folderColor(e.id), symbol: places.looks[e.id]?.symbol, size: 30) } } }
                 }
             }.gcpForm().navigationTitle(root ? L("Locais") : pane.folder.path.isEmpty ? places.title(pane.folder.source) : pane.folder.name).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -117,7 +140,7 @@ struct FileTrashView: View {
                     VStack(alignment: .leading) { Text(i.name).lineLimit(1); Text(i.date.formatted(.relative(presentation: .named).locale(AppLanguage.locale))).font(.caption).foregroundStyle(p.dim) }
                     Spacer(); Button("Restaurar") { attempt { try FileTrash.shared.restore(i, base: Places.shared.app.base) } }.buttonStyle(.gcp)
                     Button("Excluir", systemImage: "trash", role: .destructive) { one = i }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                }.listRowBackground(p.surface)
+                }.listRowBackground(p.surface).contextMenu { Button("Restaurar", systemImage: "arrow.uturn.backward") { attempt { try FileTrash.shared.restore(i, base: Places.shared.app.base) } }; Button("Excluir", systemImage: "trash", role: .destructive) { one = i } }
             } } footer: { Text("Os itens são apagados depois de 30 dias. Exclusões em pastas vinculadas e nuvens não passam por aqui.") } }
         }.gcpForm().overlay { if items.isEmpty { ContentUnavailableView("Lixeira vazia", systemImage: "trash") } }
             .navigationTitle("Lixeira").navigationBarTitleDisplayMode(.inline)
@@ -130,11 +153,30 @@ struct FileTrashView: View {
 }
 
 struct TaggedView: View {
-    let tag: Places.Tag
+    let tag: String
     @ObservedObject private var places = Places.shared
     var body: some View {
-        MarkList(marks: places.tagged.filter { places.tags[$0.id] == tag }).overlay { if !places.tags.values.contains(tag) { ContentUnavailableView("Nenhum item com esta etiqueta", systemImage: "tag", description: Text("Toque e segure um arquivo e escolha Etiqueta.")) } }
-            .navigationTitle(L(tag.name)).navigationBarTitleDisplayMode(.inline)
+        MarkList(marks: places.tagged.filter { places.tags[$0.id]?.contains(tag) == true }).overlay { if places.count(tag) == 0 { ContentUnavailableView("Nenhum item com esta etiqueta", systemImage: "tag", description: Text("Toque e segure um arquivo e escolha Etiquetas.")) } }
+            .navigationTitle(places.tag(tag)?.title ?? "").navigationBarTitleDisplayMode(.inline)
+    }
+}
+/// Ações de um favorito, recente ou item etiquetado, onde quer que ele apareça.
+struct MarkMenu: View {
+    let mark: Places.Mark; var recent = false
+    @ObservedObject private var places = Places.shared
+    var body: some View {
+        Button("Abrir", systemImage: "arrow.up.forward.app") { MarkList.open(mark) }
+        if let e = places.entry(mark) {
+            let ex = Explorer.shared
+            if !e.isFolder { OpenWithMenu(file: e); Button("Mostrar na pasta", systemImage: "folder") { let q = e.parent ?? ""; ex.show(FolderRef(source: e.source, path: q, name: q.isEmpty ? places.title(e.source) : (q as NSString).lastPathComponent)) }; Button("Compartilhar", systemImage: "square.and.arrow.up") { ex.share([e]) } }
+            Divider()
+            ContextMenuTools(files: [e])
+            Divider()
+            TagMenu(files: [e]); if e.isFolder { Button("Personalizar pasta…", systemImage: "paintpalette") { ex.sheet = .folderLook([e]) } }
+            Button(places.isFavorite(e) ? "Remover dos favoritos" : "Adicionar aos favoritos", systemImage: places.isFavorite(e) ? "star.slash" : "star") { places.toggleFavorite(e) }
+            Button("Informações", systemImage: "info.circle") { ex.sheet = .info(e) }
+        } else { Button("Remover dos favoritos", systemImage: "star.slash") { places.removeFavorite(mark) } }
+        if recent { Divider(); Button("Tirar dos recentes", systemImage: "clock.badge.xmark") { places.removeRecent(mark) } }
     }
 }
 struct MarkList: View {
@@ -144,7 +186,7 @@ struct MarkList: View {
         List(marks) { m in
             Button { MarkList.open(m) } label: {
                 HStack(spacing: 12) { FileIcon(entry: Places.shared.entry(m) ?? FileEntry(source: m.source, path: m.path, name: m.name, isFolder: m.folder), size: 40); VStack(alignment: .leading) { Text(m.name).foregroundStyle(p.text).lineLimit(1); Text(Places.shared.title(m.source)).font(.caption).foregroundStyle(p.dim) }; Spacer() }
-            }.listRowBackground(p.surface)
+            }.listRowBackground(p.surface).contextMenu { MarkMenu(mark: m) }
         }.gcpForm()
     }
     @MainActor static func open(_ m: Places.Mark) {

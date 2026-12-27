@@ -58,6 +58,12 @@ enum DemoFiles {
         case "juntar": ex.sheet = .pdfTool(.merge, [base.appending(path: "Contrato.pdf"), base.appending(path: "Proposta de projeto.pdf")])
         case "info": if let e = entry("Contrato.pdf") { ex.sheet = .info(e) }
         case "renomear": ex.sheet = .rename(["Contrato.pdf", "Proposta de projeto.pdf"].compactMap(entry))
+        case "espaco": ex.section = .space
+        case "etiquetas": ex.sheet = .tags
+        case "comtags": let l = ["Contrato.pdf", "Cartaz.jpg", "Projetos", "Fotos"].compactMap(entry); if let a = l.first { Places.shared.set("red", [a], true); Places.shared.set("blue", [a], true) }; Places.shared.set("green", Array(l.dropFirst()), true); Places.shared.setLook(l.filter { $0.name == "Fotos" }, FolderLook(hex: 0xf25c9a, symbol: "camera.fill")); if let n = entry("Notas fiscais") { Places.shared.setLook([n], FolderLook(hex: 0x34c7a0, symbol: "dollarsign.circle.fill")) }; ex.dual = false; ex.grid = true; ex.show(app.root)
+        case "pasta": if let e = entry("Fotos") { ex.sheet = .folderLook([e]) }
+        case "editarpdf": if let e = entry("Contrato.pdf") { ex.editPDF(e, .edit) }
+        case "painelia": ex.show(app.root); ex.assistant = true
         case "destino": ex.sheet = .pickFolder("Mover para") { _ in }
         default: break
         }

@@ -31,7 +31,7 @@ struct FileIcon: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: size > 60 ? 8 : 4)).overlay(RoundedRectangle(cornerRadius: size > 60 ? 8 : 4).stroke(p.text.opacity(0.1))).shadow(color: .black.opacity(size > 60 ? 0.14 : 0), radius: 4, y: 2)
                     .overlay { if entry.kind == .video, size > 60 { Image(systemName: "play.circle.fill").font(.title).foregroundStyle(.white, .black.opacity(0.45)) } }
-            } else if entry.isFolder { Image(systemName: "folder.fill").resizable().scaledToFit().foregroundStyle(LinearGradient(colors: [tint.opacity(0.75), tint], startPoint: .top, endPoint: .bottom)).padding(size * 0.08) }
+            } else if entry.isFolder { FolderArt(color: Places.shared.folderColor(entry.id), symbol: Places.shared.looks[entry.id]?.symbol, size: size) }
             else {
                 RoundedRectangle(cornerRadius: size * 0.16).fill(entry.kind.color.opacity(0.14)).frame(width: size * 0.78, height: size * 0.92)
                 VStack(spacing: size * 0.06) { Image(systemName: entry.kind.icon).font(.system(size: size * 0.32)); if size > 60, !entry.ext.isEmpty { Text(entry.ext.uppercased().prefix(5)).font(.system(size: size * 0.11, weight: .bold, design: .rounded)) } }.foregroundStyle(entry.kind.color)
@@ -40,7 +40,6 @@ struct FileIcon: View {
         .frame(width: size, height: size).accessibilityHidden(true)
         .task(id: "\(entry.id)\(entry.modified?.timeIntervalSince1970 ?? 0)") { if !entry.isFolder, [.pdf, .image, .video, .document, .sheet, .slides, .audio].contains(entry.kind) { image = await FileThumbs.shared.image(entry) } }
     }
-    private var tint: Color { Places.shared.tags[entry.id]?.color ?? FileKind.folder.color }
 }
 
 struct PaneView: View {
@@ -111,10 +110,15 @@ struct PaneView: View {
                     TextField(L("Buscar em {0}", pane.folder.name), text: $pane.query).autocorrectionDisabled().textInputAutocapitalization(.never)
                     if pane.searching { ProgressView().controlSize(.small) } else if !pane.query.isEmpty { Button("Limpar", systemImage: "xmark.circle.fill") { pane.query = "" }.labelStyle(.iconOnly).foregroundStyle(p.dim) }
                 }.font(.subheadline).padding(.horizontal, 12).frame(height: 38).background(p.surface, in: RoundedRectangle(cornerRadius: 11))
-                Menu { Button("Tudo") { pane.filter = nil }; ForEach(FileKind.allCases) { k in Button(L(k.label), systemImage: k.icon) { pane.filter = k } } } label: {
-                    Image(systemName: pane.filter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill").frame(width: 40, height: 38).contentShape(Rectangle())
-                }.accessibilityLabel("Filtrar por tipo")
+                Menu {
+                    Button("Tudo") { pane.filter = nil; pane.tagFilter = [] }
+                    Section("Etiquetas") { ForEach(places.tagList) { t in Button { if pane.tagFilter.contains(t.id) { pane.tagFilter.remove(t.id) } else { pane.tagFilter.insert(t.id) } } label: { Label { Text(verbatim: t.title) } icon: { FileTag.dot(t.hex, pane.tagFilter.contains(t.id) ? "checkmark.circle.fill" : "circle.fill") } } } }
+                    Section("Tipo") { ForEach(FileKind.allCases) { k in Button(L(k.label), systemImage: pane.filter == k ? "checkmark" : k.icon) { pane.filter = pane.filter == k ? nil : k } } }
+                } label: {
+                    Image(systemName: pane.filter == nil && pane.tagFilter.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill").frame(width: 40, height: 38).contentShape(Rectangle())
+                }.accessibilityLabel("Filtrar por tipo ou etiqueta")
             }
+            TagFilterBar(pane: pane)
         }.padding(.horizontal, 12).padding(.vertical, 8).background(p.panel)
     }
     private func tool(_ i: String, _ t: String, _ f: @escaping () -> Void) -> some View { Button(action: f) { Image(systemName: i).font(.body.weight(.medium)).frame(width: 36, height: 40).contentShape(Rectangle()) }.hoverEffect(.highlight).accessibilityLabel(Text(L(t))) }
@@ -144,8 +148,8 @@ struct PaneView: View {
         if let e = pane.error { ContentUnavailableView { Label("Não foi possível abrir", systemImage: "wifi.exclamationmark") } description: { Text(e) } actions: { Button("Tentar de novo") { places.reconnect(); pane.reload() }.buttonStyle(.gcpPrimary) } }
         else if shown.isEmpty, pane.loading || pane.searching { ProgressView().controlSize(.large) }
         else if shown.isEmpty {
-            ContentUnavailableView { Label(pane.query.isEmpty && pane.filter == nil ? "Pasta vazia" : "Nada encontrado", systemImage: pane.query.isEmpty ? "folder" : "magnifyingglass") }
-            description: { if pane.query.isEmpty, pane.filter == nil, writable { Text("Arraste arquivos para cá ou use o botão +.") } }
+            ContentUnavailableView { Label(pane.query.isEmpty && pane.filter == nil && pane.tagFilter.isEmpty ? "Pasta vazia" : "Nada encontrado", systemImage: pane.query.isEmpty ? "folder" : "magnifyingglass") }
+            description: { if pane.query.isEmpty, pane.filter == nil, pane.tagFilter.isEmpty, writable { Text("Arraste arquivos para cá ou use o botão +.") } }
         } else if ex.grid { grid(shown) } else { list(shown) }
     }
     private func grid(_ l: [FileEntry]) -> some View {
@@ -182,7 +186,7 @@ struct PaneView: View {
     private func back(_ e: FileEntry) -> Color { pane.selection.contains(e.id) || target == e.id ? p.selection : .clear }
     @ViewBuilder private func check(_ e: FileEntry) -> some View { if pane.selecting { let on = pane.selection.contains(e.id); Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(on ? Color.white : p.dim, on ? p.accent : .clear) } }
     @ViewBuilder private func badge(_ e: FileEntry) -> some View { if places.isFavorite(e) { Image(systemName: "star.fill").font(.caption).foregroundStyle(Color(hex: 0xf2c230)).accessibilityLabel("Favorito") } }
-    @ViewBuilder private func dot(_ e: FileEntry) -> some View { if let t = places.tags[e.id] { Circle().fill(t.color).frame(width: 8, height: 8).accessibilityLabel(L(t.name)) } }
+    @ViewBuilder private func dot(_ e: FileEntry) -> some View { TagDots(tags: places.tags(of: e.id)) }
     private func caption(_ e: FileEntry, short: Bool = false) -> String {
         if short { return (e.isFolder ? nil : e.size.map { $0.formatted(.byteCount(style: .file)) }) ?? e.modified?.formatted(.dateTime.day().month(.abbreviated).locale(AppLanguage.locale)) ?? "" }
         return [e.isFolder ? nil : e.size.map { $0.formatted(.byteCount(style: .file)) }, e.modified?.formatted(.dateTime.day().month(.abbreviated).year().locale(AppLanguage.locale))].compactMap { $0 }.joined(separator: " · ")
@@ -209,6 +213,7 @@ struct PaneView: View {
         let many = pane.selecting && pane.selection.contains(e.id) ? pane.picked : [e]
         if many.count == 1 {
             Button("Abrir", systemImage: "arrow.up.forward.app") { ex.active = pane; ex.open(e) }
+            if !e.isFolder { OpenWithMenu(file: e) }
             if e.isFolder, width == .regular { Button("Abrir no outro painel", systemImage: "rectangle.split.2x1") { ex.dual = true; let o = pane === ex.left ? ex.right : ex.left; o.reset(e.folder); ex.active = o } }
         }
         if many.contains(where: { !$0.isFolder }) { Button("Compartilhar", systemImage: "square.and.arrow.up") { ex.share(many) } }
@@ -227,7 +232,8 @@ struct PaneView: View {
         if many.allSatisfy({ [.image, .video, .audio].contains($0.kind) }) { Button("Adicionar à biblioteca", systemImage: "plus.square.on.square") { ex.toMedia(many) } }
         Divider()
         if many.count == 1 { Button(places.isFavorite(e) ? "Remover dos favoritos" : "Adicionar aos favoritos", systemImage: places.isFavorite(e) ? "star.slash" : "star") { places.toggleFavorite(e) } }
-        Menu("Etiqueta", systemImage: "tag") { ForEach(Places.Tag.allCases) { t in Button { places.tag(many, t) } label: { Label(L(t.name), systemImage: places.tags[e.id] == t ? "checkmark.circle.fill" : "circle.fill") }.tint(t.color) }; Button("Nenhuma", systemImage: "xmark") { places.tag(many, nil) } }
+        TagMenu(files: many)
+        if many.allSatisfy(\.isFolder) { Button("Personalizar pasta…", systemImage: "paintpalette") { ex.sheet = .folderLook(many) } }
         if many.count == 1 { Button("Informações", systemImage: "info.circle") { ex.sheet = .info(e) } }
         Divider()
         Button("Excluir", systemImage: "trash", role: .destructive) { removing = many }
@@ -244,6 +250,7 @@ struct PaneView: View {
                     act("scissors", "Recortar") { ex.copy(l, cut: true); pane.selecting = false }
                     act("folder", "Mover para…") { ex.sheet = .pickFolder("Mover para") { Transfers.shared.transfer(l, to: $0, move: true); pane.selecting = false } }
                     act("pencil", "Renomear") { ex.sheet = .rename(l) }
+                    Group { TagMenu(files: l).labelStyle(.iconOnly).font(.body.weight(.medium)).frame(width: 46, height: 42) }
                     act("doc.zipper", "Compactar") { ex.sheet = .compress(l) }
                     act("trash", "Excluir") { removing = l }.tint(.red)
                 }.disabled(l.isEmpty)

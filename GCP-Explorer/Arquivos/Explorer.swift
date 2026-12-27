@@ -16,6 +16,8 @@ final class Pane: ObservableObject, Identifiable {
     @Published private(set) var found: [FileEntry]?
     @Published private(set) var searching = false
     @Published var filter: FileKind?
+    /// Só itens com alguma destas etiquetas.
+    @Published var tagFilter: Set<String> = []
     @Published var sort = Sort(rawValue: UserDefaults.standard.string(forKey: "ex.sort") ?? "") ?? .name { didSet { UserDefaults.standard.set(sort.rawValue, forKey: "ex.sort") } }
     @Published var ascending = UserDefaults.standard.object(forKey: "ex.asc") as? Bool ?? true { didSet { UserDefaults.standard.set(ascending, forKey: "ex.asc") } }
     private var back: [[FolderRef]] = [], ahead: [[FolderRef]] = []
@@ -35,7 +37,7 @@ final class Pane: ObservableObject, Identifiable {
     private func go(_ t: [FolderRef]) { guard t != trail else { return }; back.append(trail); ahead = []; show(t) }
     func goBack() { if let t = back.popLast() { ahead.append(trail); show(t) } }
     func goAhead() { if let t = ahead.popLast() { back.append(trail); show(t) } }
-    private func show(_ t: [FolderRef]) { trail = t; entries = []; selecting = false; query = ""; filter = nil; reload() }
+    private func show(_ t: [FolderRef]) { trail = t; entries = []; selecting = false; query = ""; filter = nil; tagFilter = []; reload() }
 
     /// Caminhos legíveis viram trilha completa; em nuvens por identificador, só raiz e pasta.
     static func trail(to f: FolderRef) -> [FolderRef] {
@@ -88,6 +90,7 @@ final class Pane: ObservableObject, Identifiable {
         let q = query.trimmingCharacters(in: .whitespaces)
         var l = q.isEmpty ? entries : found ?? entries.filter { $0.name.localizedStandardContains(q) }
         if let filter { l = l.filter { $0.kind == filter } }
+        if !tagFilter.isEmpty { let t = Places.shared.tags; l = l.filter { !tagFilter.isDisjoint(with: t[$0.id] ?? []) } }
         // A raiz do Google Drive tem ordem própria.
         if folder.path.isEmpty, Places.shared.sources[folder.source] is GoogleDriveSource { return l }
         let up = ascending
@@ -109,19 +112,23 @@ final class Pane: ObservableObject, Identifiable {
 @MainActor
 final class Explorer: ObservableObject {
     static let shared = Explorer()
-    enum Section: Hashable { case home, files, tagged(Places.Tag), trash, pdf, browser, wifi, media, transfers, accounts, settings, tools }
+    enum Section: Hashable { case home, files, tagged(String), trash, pdf, browser, wifi, media, transfers, accounts, settings, tools, space }
     enum Screen: Identifiable {
         case pdf(FileEntry, URL), text(FileEntry, URL), player(FileEntry, URL), look(FileEntry, URL, [FileEntry]), scan(FolderRef)
         var id: String { switch self { case .pdf(let e, _): "p" + e.id; case .text(let e, _): "t" + e.id; case .player(let e, _): "v" + e.id; case .look(let e, _, _): "l" + e.id; case .scan(let f): "s" + f.id } }
     }
     enum Sheet: Identifiable {
-        case share([URL]), info(FileEntry), pdfTool(PDFTool, [URL]), connect, pickFolder(String, (FolderRef) -> Void), rename([FileEntry]), compress([FileEntry]), archive(FileEntry, URL), assistant([FileEntry], DocTask?), arrived([FileEntry]), certificate([FileEntry]), signatures(URL)
-        var id: String { switch self { case .share: "share"; case .info(let e): "i" + e.id; case .pdfTool(let t, _): t.rawValue; case .connect: "c"; case .pickFolder: "f"; case .rename: "r"; case .compress: "z"; case .archive(let e, _): "a" + e.id; case .assistant: "ia"; case .arrived: "novo"; case .certificate: "cert"; case .signatures: "ass" } }
+        case share([URL]), info(FileEntry), tags, folderLook([FileEntry]), pdfTool(PDFTool, [URL]), connect, pickFolder(String, (FolderRef) -> Void), rename([FileEntry]), compress([FileEntry]), archive(FileEntry, URL), assistant([FileEntry], DocTask?), arrived([FileEntry]), certificate([FileEntry]), signatures(URL)
+        var id: String { switch self { case .share: "share"; case .info(let e): "i" + e.id; case .tags: "tags"; case .folderLook: "pasta"; case .pdfTool(let t, _): t.rawValue; case .connect: "c"; case .pickFolder: "f"; case .rename: "r"; case .compress: "z"; case .archive(let e, _): "a" + e.id; case .assistant: "ia"; case .arrived: "novo"; case .certificate: "cert"; case .signatures: "ass" } }
     }
     @Published var section: Section = .home
     @Published var screen: Screen?
     @Published var sheet: Sheet?
     @Published var linking = false
+    /// Assistente aberto ao lado dos arquivos.
+    @Published var assistant = false
+    /// O arquivo aberto tem alterações que se perderiam ao trocar de tela.
+    var unsaved = false
     /// Pede o nome de uma nova pasta no painel ativo.
     @Published var naming = false
     @Published var dual = UserDefaults.standard.bool(forKey: "ex.dual") { didSet { UserDefaults.standard.set(dual, forKey: "ex.dual"); if !dual { active = left } } }
@@ -152,6 +159,7 @@ final class Explorer: ObservableObject {
         if e.isFolder { active.open(e.folder); section = .files; return }
         local(e) { u in
             Places.shared.touch(e)
+            let o = Openers.shared.choice(e); if o != Opener.usual(e) { self.show(e, u, o, list); return }
             if [.image, .audio, .video].contains(e.kind), self.showMedia(e, u, list) { return }
             switch e.kind {
             case .pdf: self.screen = .pdf(e, u)
@@ -161,6 +169,25 @@ final class Explorer: ObservableObject {
             case .archive: self.sheet = .archive(e, u)
             default: self.screen = .look(e, u, e.kind == .image ? list.filter { $0.kind == .image && $0.url != nil } : [])
             }
+        }
+    }
+    /// Abre com a tela pedida, sem mudar o padrão.
+    func open(_ e: FileEntry, with o: Opener) { local(e) { u in Places.shared.touch(e); self.show(e, u, o, []) } }
+    private func show(_ e: FileEntry, _ u: URL, _ o: Opener, _ list: [FileEntry]) {
+        let lib = MediaLibrary.shared, app = AppState.shared
+        switch o {
+        case .viewer: if !showMedia(e, u, list) { toMedia([e]) }
+        case .player: screen = .player(e, u)
+        case .photo: if let i = lib.open(u, e) { app.tool = .edit(i) } else { screen = .look(e, u, []) }
+        case .audio: app.tool = lib.open(u, e).map { .audioStudio($0) } ?? .audioFile(u)
+        case .reader: PDFSession.start = nil; screen = .pdf(e, u)
+        case .pdfEdit: PDFSession.start = .edit; screen = .pdf(e, u)
+        case .pdfInk: PDFSession.start = .pen; screen = .pdf(e, u)
+        case .text: screen = .text(e, u)
+        case .archive: sheet = .archive(e, u)
+        case .assistant: sheet = .assistant([e], nil)
+        case .look: screen = .look(e, u, [])
+        case .other: OtherApps.shared.open(u)
         }
     }
     /// Fotos, vídeos e músicas abrem no visualizador do app, junto com os vizinhos da pasta.
@@ -306,7 +333,7 @@ final class Explorer: ObservableObject {
     }
     func editPDF(_ e: FileEntry?, _ t: PDFSession.Tool) {
         guard let e else { Importer.shared.ask([.pdf]) { if let u = $0.first { PDFSession.start = t; self.receive(u) } }; return }
-        PDFSession.start = t; open(e)
+        local(e) { u in Places.shared.touch(e); PDFSession.start = t; self.screen = .pdf(e, u) }
     }
     /// Nota pronta para escrever, com data no nome.
     func newNote() {

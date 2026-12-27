@@ -16,18 +16,29 @@ final class ImageStamp: PDFAnnotation {
 
 @MainActor
 final class PDFSession: NSObject, ObservableObject {
-    enum Tool: Equatable { case read, pen, marker, eraser, text, note, sign, place, seal }
-    enum Change { case add(PDFAnnotation, PDFPage), remove(PDFAnnotation, PDFPage) }
+    enum Tool: Equatable { case read, pen, marker, eraser, text, note, sign, place, seal, edit }
+    /// Documento e, quando nada foi anotado nele, os bytes exatos.
+    struct Version { let document: PDFDocument, bytes: Data? }
+    enum Change { case add(PDFAnnotation, PDFPage), remove(PDFAnnotation, PDFPage), swap(Version, Version), pages([Leaf], [Leaf]) }
+    /// Ordem das páginas antes da última mudança.
+    private var order: [Leaf] = []
+    /// Muda quando as miniaturas precisam ser refeitas.
+    @Published private(set) var stamp = 0
+    /// Edição do texto e das imagens originais.
+    private(set) lazy var editor = PageEditor(self)
+    private var bytes: Data?, pristine = true
     let view = PDFView()
     /// Ferramenta já escolhida para o próximo PDF aberto.
     static var start: Tool?
+    /// PDF que está na tela.
+    static weak var current: PDFSession?
     let entry: FileEntry, file: URL
     @Published var document: PDFDocument?
     @Published var locked = false
     @Published var tool = Tool.read { didSet { apply() } }
     @Published var color = UIColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)
     @Published var width: CGFloat = 2.5
-    @Published private(set) var dirty = false
+    @Published private(set) var dirty = false { didSet { Explorer.shared.unsaved = dirty } }
     @Published private(set) var hasSelection = false
     @Published private(set) var page = 0
     @Published private(set) var undo: [Change] = []
@@ -47,7 +58,7 @@ final class PDFSession: NSObject, ObservableObject {
 
     init(_ e: FileEntry, _ u: URL) {
         entry = e; file = u; signed = PDFSigner.signed(u); super.init()
-        document = PDFDocument(url: u); locked = document?.isLocked ?? false
+        Self.current = self; document = PDFDocument(url: u); locked = document?.isLocked ?? false; order = leaves()
         view.document = document; view.autoScales = true; view.displayMode = .singlePageContinuous; view.displaysPageBreaks = true
         view.backgroundColor = .clear; view.pageShadowsEnabled = true; view.isFindInteractionEnabled = true
         pan = UIPanGestureRecognizer(target: self, action: #selector(drag)); pan.maximumNumberOfTouches = 1; pan.isEnabled = false
@@ -63,15 +74,16 @@ final class PDFSession: NSObject, ObservableObject {
     }
     func unlock(_ s: String) -> Bool {
         guard let d = document, d.unlock(withPassword: s) else { return false }
-        locked = false; view.document = nil; view.document = d; return true
+        locked = false; view.document = nil; view.document = d; order = leaves(); return true
     }
     @objc private func selected() { hasSelection = !(view.currentSelection?.string ?? "").isEmpty }
-    @objc private func paged() { if let p = view.currentPage, let d = document { page = d.index(for: p) } }
-    @objc private func filled(_ n: Notification) { if let v = n.object as? UIView, v.isDescendant(of: view) { dirty = true } }
+    @objc private func paged() { if let p = view.currentPage, let d = document { page = d.index(for: p) }; if tool == .edit { editor.layout() } }
+    @objc private func filled(_ n: Notification) { if let v = n.object as? UIView, v.isDescendant(of: view), v !== editor.text { dirty = true; stale() } }
 
     private func apply() {
         let draw = tool == .pen || tool == .marker || tool == .eraser || tool == .place
         if tool != .place { placed = nil }
+        if tool == .edit { editor.start() } else { editor.stop() }
         pan.isEnabled = draw; tap.isEnabled = ![.read, .pen, .marker, .place].contains(tool)
         // Desenhando, a rolagem passa a pedir dois dedos.
         for s in scrolls(view) { s.panGestureRecognizer.minimumNumberOfTouches = draw ? 2 : 1 }
@@ -118,6 +130,7 @@ final class PDFSession: NSObject, ObservableObject {
     @objc private func touch(_ g: UITapGestureRecognizer) {
         let at = g.location(in: view)
         if tool == .eraser { erase(at); return }
+        if tool == .edit { editor.tap(at); return }
         guard let p = view.page(for: at, nearest: false) else { return }
         let q = view.convert(at, to: p)
         switch tool {
@@ -131,7 +144,7 @@ final class PDFSession: NSObject, ObservableObject {
         default: break
         }
     }
-    private func redraw(_ a: PDFAnnotation, _ p: PDFPage) { p.removeAnnotation(a); p.addAnnotation(a); dirty = true }
+    private func redraw(_ a: PDFAnnotation, _ p: PDFPage) { p.removeAnnotation(a); p.addAnnotation(a); dirty = true; stale() }
     func resize(_ k: CGFloat) { guard let (a, p) = placed else { return }; let b = a.bounds, w = min(600, max(30, b.width * k)), h = b.height * w / b.width; a.bounds = CGRect(x: b.midX - w / 2, y: b.midY - h / 2, width: w, height: h); redraw(a, p) }
     func discardPlaced() { guard let (a, _) = placed, case .add(let l, _)? = undo.last, l === a else { return }; undoLast(); redo.removeLast(); tool = .read }
     /// Repete a rubrica no mesmo lugar das demais páginas.
@@ -167,25 +180,53 @@ final class PDFSession: NSObject, ObservableObject {
         view.clearSelection()
     }
     private func put(_ a: PDFAnnotation, _ p: PDFPage) { p.addAnnotation(a); log(.add(a, p)) }
-    private func log(_ c: Change) { undo.append(c); redo = []; dirty = true }
-    func undoLast() { guard let c = undo.popLast() else { return }; redo.append(c); flip(c, back: true) }
-    func redoLast() { guard let c = redo.popLast() else { return }; undo.append(c); flip(c, back: false) }
+    private func log(_ c: Change) { undo.append(c); redo = []; dirty = true; if case .swap = c {} else { stale() } }
+    private func stale() { bytes = nil; pristine = false; stamp += 1; if tool == .edit { editor.reset() } }
+    /// Troca um texto em todo o PDF, como uma única alteração.
+    func replace(_ find: String, _ new: String) async throws -> Int {
+        editor.finish(); let b = try data(), r = try await Task.detached { try PDFReplace.run(b, find, new) }.value
+        if r.count > 0, !swap(r.data) { throw PDFEngine.Failure(L("Não foi possível gravar o PDF.")) }; return r.count
+    }
+    /// Conteúdo atual do documento.
+    func data() throws -> Data {
+        if let bytes { return bytes }
+        if pristine, let d = try? Data(contentsOf: file) { bytes = d; return d }
+        let u = try TempFolder.make().appendingPathComponent("p.pdf"); defer { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) }
+        guard let d = document else { throw PDFEngine.Failure(L("Não foi possível gravar o PDF.")) }
+        try PDFEngine.write(d, u); let b = try Data(contentsOf: u); bytes = b; return b
+    }
+    /// Troca o documento pela versão editada, sem sair do lugar.
+    func swap(_ b: Data) -> Bool {
+        guard let old = document, let new = PDFDocument(data: b), new.pageCount == old.pageCount else { return false }
+        let v = Version(document: new, bytes: b); log(.swap(Version(document: old, bytes: bytes), v)); show(v); return true
+    }
+    private func show(_ v: Version) {
+        let s = scrolls(view).first, at = s?.contentOffset ?? .zero, z = view.scaleFactor, auto = view.autoScales
+        document = v.document; bytes = v.bytes; pristine = false; order = leaves(); stamp += 1; view.document = v.document; view.layoutDocumentView()
+        if !auto { view.scaleFactor = z }
+        let back = { [weak self] in guard let self, let s = self.scrolls(self.view).first else { return }; s.setContentOffset(CGPoint(x: min(at.x, max(0, s.contentSize.width - s.bounds.width)), y: min(at.y, max(0, s.contentSize.height - s.bounds.height))), animated: false) }
+        back(); editor.reset(); Task { back(); self.editor.layout() }
+    }
+    func undoLast() { editor.finish(); guard let c = undo.popLast() else { return }; redo.append(c); flip(c, back: true) }
+    func redoLast() { editor.finish(); guard let c = redo.popLast() else { return }; undo.append(c); flip(c, back: false) }
     private func flip(_ c: Change, back: Bool) {
         switch c {
+        case .swap(let a, let b): show(back ? a : b); dirty = true; return
+        case .pages(let a, let b): arrange(back ? a : b); order = leaves(); view.layoutDocumentView()
         case .add(let a, let p): if back { p.removeAnnotation(a) } else { p.addAnnotation(a) }
         case .remove(let a, let p): if back { p.addAnnotation(a) } else { p.removeAnnotation(a) }
         }
-        dirty = true
+        dirty = true; stale()
     }
-    /// Mudança nas páginas: o histórico de anotações deixa de valer.
-    func pagesChanged() { undo = []; redo = []; dirty = true; view.layoutDocumentView(); objectWillChange.send() }
+    /// Mudança nas páginas, que também pode ser desfeita.
+    func pagesChanged() { let now = leaves(); log(.pages(order, now)); order = now; view.layoutDocumentView(); paged() }
 
     func save() async throws {
-        view.endEditing(true)
+        editor.finish(); view.endEditing(true)
         guard let d = document else { return }
         let dir = try TempFolder.make(); defer { try? FileManager.default.removeItem(at: dir) }
         let u = dir.appendingPathComponent(file.lastPathComponent)
-        try PDFEngine.write(d, u)
+        if let bytes { try bytes.write(to: u) } else { try PDFEngine.write(d, u) }
         // Confere antes de substituir o original.
         guard let c = PDFDocument(url: u), c.isLocked || c.pageCount == d.pageCount else { throw PDFEngine.Failure(L("Não foi possível gravar o PDF.")) }
         if signed {
@@ -198,13 +239,14 @@ final class PDFSession: NSObject, ObservableObject {
     }
     /// Cópia atual para compartilhar ou imprimir, com as alterações ainda não salvas.
     func snapshot() throws -> URL {
-        view.endEditing(true)
+        editor.finish(); view.endEditing(true)
         guard let d = document else { throw PDFEngine.Failure(L("Não foi possível gravar o PDF.")) }
-        let u = try TempFolder.make().appendingPathComponent(file.lastPathComponent); try PDFEngine.write(d, u); return u
+        let u = try TempFolder.make().appendingPathComponent(file.lastPathComponent); if let bytes { try bytes.write(to: u) } else { try PDFEngine.write(d, u) }; return u
     }
 }
 extension PDFSession: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { true }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool { guard let v = t.view else { return true }; if let e = editor.text, v.isDescendant(of: e) { return false }; return !(v is PictureBox) }
 }
 
 private struct PDFCanvas: UIViewRepresentable { let view: PDFView; func makeUIView(context: Context) -> PDFView { view }; func updateUIView(_: PDFView, context: Context) {} }
@@ -238,7 +280,9 @@ struct PDFEditorView: View {
             .navigationTitle(s.entry.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { bar }
         }
-        .sheet(isPresented: $organizing) { if let d = s.document { PageOrganizer(document: d, name: s.entry.name) { s.pagesChanged() }.themed() } }
+        .sheet(isPresented: $organizing) {
+            NavigationStack { PageThumbs(s: s, grid: true) { organizing = false }.background(p.background).navigationTitle("Páginas").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItemGroup(placement: .cancellationAction) { Button("Desfazer", systemImage: "arrow.uturn.backward") { s.undoLast() }.disabled(s.undo.isEmpty); Button("Refazer", systemImage: "arrow.uturn.forward") { s.redoLast() }.disabled(s.redo.isEmpty) }; ToolbarItem(placement: .confirmationAction) { Button("Concluir") { organizing = false } } } }.busyOverlay().modifier(WideSheet()).themed()
+        }
         .sheet(isPresented: $signing) { SignatureBankView(use: { s.signature = $0; s.tool = .sign; Busy.shared.say(L("Toque onde a assinatura deve ficar.")) }, certificate: { s.tool = .seal; Busy.shared.say(L("Toque onde o carimbo da assinatura digital deve ficar.")) }).themed() }
         .sheet(isPresented: Binding(get: { s.spot != nil }, set: { if !$0 { s.spot = nil } })) { CertificateSignSheet(files: [s.entry], spot: s.spot, source: { s.dirty ? try s.snapshot() : s.file }) { l in dismiss(); if let e = l.first { Task { try? await Task.sleep(for: .milliseconds(700)); Explorer.shared.open(e) } } }.themed() }
         .sheet(isPresented: $checking) { SignatureReportView(file: s.file).themed() }
@@ -246,10 +290,11 @@ struct PDFEditorView: View {
         .alert(s.asking?.note == true ? "Nota" : "Texto na página", isPresented: Binding(get: { s.asking != nil }, set: { if !$0 { s.asking = nil } })) {
             TextField("Escreva aqui", text: $typed, axis: .vertical); Button("Adicionar") { s.answer(typed); typed = "" }; Button("Cancelar", role: .cancel) { typed = "" }
         }
+        .modifier(EditProblem(e: s.editor))
         .alert("PDF", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) {} } message: { Text(error ?? "") }
         .confirmationDialog("Salvar as alterações?", isPresented: $closing, titleVisibility: .visible) { Button("Salvar") { save(close: true) }; Button("Descartar", role: .destructive) { dismiss() } }
         .interactiveDismissDisabled()
-        .onAppear { if let t = PDFSession.start { PDFSession.start = nil; if t == .sign { Task { try? await Task.sleep(for: .milliseconds(500)); signing = true } } else { s.tool = t } } }
+        .onAppear { if let t = PDFSession.start { PDFSession.start = nil; if t == .sign { Task { try? await Task.sleep(for: .milliseconds(500)); signing = true } } else { Task { try? await Task.sleep(for: .milliseconds(t == .edit ? 450 : 0)); s.tool = t } } } }
     }
     private var lock: some View {
         VStack(spacing: 14) {
@@ -263,8 +308,8 @@ struct PDFEditorView: View {
 
     private var editor: some View {
         HStack(spacing: 0) {
-            if side, width == .regular { PDFSidebar(session: s).frame(width: 200).background(p.panel); Divider() }
-            PDFCanvas(view: s.view).ignoresSafeArea(edges: .bottom)
+            if side, width == .regular { PDFSidebar(session: s).frame(width: 210).background(p.panel); Divider() }
+            PDFCanvas(view: s.view).ignoresSafeArea(.container, edges: .bottom)
         }
         .overlay(alignment: .bottom) { tools.padding(.bottom, 14) }
         .overlay(alignment: .topTrailing) { if let d = s.document { Text(verbatim: "\(s.page + 1) / \(d.pageCount)").font(.caption.monospacedDigit().weight(.medium)).padding(.horizontal, 12).padding(.vertical, 6).background(.ultraThinMaterial, in: Capsule()).padding(12) } }
@@ -278,6 +323,7 @@ struct PDFEditorView: View {
             if s.tool == .place, s.placed != nil {
                 HStack(spacing: 6) { Text("Arraste para posicionar").font(.footnote).foregroundStyle(p.dim).padding(.leading, 6); item("minus.magnifyingglass", "Diminuir", false) { s.resize(0.85) }; item("plus.magnifyingglass", "Aumentar", false) { s.resize(1.18) }; item("trash", "Remover", false) { s.discardPlaced() }; Button("Em todas as páginas") { s.everyPage() }.buttonStyle(.gcp); Button("Pronto") { s.tool = .read }.buttonStyle(.gcpPrimary) }.floating(p)
             }
+            if s.tool == .edit { PageEditBar(e: s.editor).floating(p) }
             if [.pen, .marker, .text].contains(s.tool) {
                 HStack(spacing: 10) {
                     ForEach(colors, id: \.self) { c in Button { s.color = c } label: { Circle().fill(Color(uiColor: c)).frame(width: 26, height: 26).overlay(Circle().stroke(p.accent, lineWidth: s.color == c ? 3 : 0).padding(-4)) }.buttonStyle(.plain).frame(width: 34, height: 40) }
@@ -287,6 +333,7 @@ struct PDFEditorView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     item("hand.draw", "Ler", s.tool == .read) { s.tool = .read }
+                    item("character.cursor.ibeam", "Editar texto e imagens", s.tool == .edit) { s.tool = s.tool == .edit ? .read : .edit }
                     item("pencil.tip", "Caneta", s.tool == .pen) { s.tool = .pen }
                     item("highlighter", "Marcador", s.tool == .marker) { s.tool = .marker }
                     item("eraser", "Borracha", s.tool == .eraser) { s.tool = .eraser }
@@ -306,11 +353,11 @@ struct PDFEditorView: View {
             .buttonStyle(.plain).hoverEffect(.highlight).accessibilityLabel(Text(L(t))).accessibilityAddTraits(on ? .isSelected : []).help(L(t))
     }
     @ToolbarContentBuilder private var bar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) { Button("Fechar") { s.view.endEditing(true); if s.dirty { closing = true } else { dismiss() } } }
+        ToolbarItem(placement: .cancellationAction) { Button("Fechar") { s.editor.finish(); s.view.endEditing(true); if s.dirty { closing = true } else { dismiss() } } }
         if s.document != nil, !s.locked {
             if width == .regular { ToolbarItem(placement: .topBarLeading) { Button("Miniaturas", systemImage: "sidebar.left") { withAnimation { side.toggle() } } } }
             ToolbarItem(placement: .primaryAction) { Button("Buscar", systemImage: "magnifyingglass") { s.view.findInteraction.presentFindNavigator(showingReplace: false) }.keyboardShortcut("f") }
-            ToolbarItem(placement: .primaryAction) { Button("Páginas", systemImage: "square.grid.3x3") { organizing = true } }
+            ToolbarItem(placement: .primaryAction) { Button("Páginas", systemImage: "square.grid.3x3") { s.editor.finish(); organizing = true } }
             ToolbarItem(placement: .primaryAction) {
                 Menu("Mais", systemImage: "ellipsis.circle") {
                     if !s.dirty { Menu("Ferramentas", systemImage: "wand.and.stars") { ContextMenuTools(files: [s.entry]) { dismiss() } }; Divider() }
@@ -320,7 +367,7 @@ struct PDFEditorView: View {
                     Picker("Exibição", selection: Binding(get: { s.view.displayMode }, set: { s.view.displayMode = $0; s.view.autoScales = true; s.objectWillChange.send() })) { Text("Contínua").tag(PDFDisplayMode.singlePageContinuous); Text("Uma página").tag(PDFDisplayMode.singlePage); Text("Duas páginas").tag(PDFDisplayMode.twoUpContinuous) }
                 }
             }
-            ToolbarItem(placement: .confirmationAction) { Button("Salvar") { save(close: false) }.bold().disabled(!s.dirty || saving).keyboardShortcut("s") }
+            ToolbarItem(placement: .confirmationAction) { Button("Salvar") { save(close: false) }.bold().disabled(!s.dirty && s.tool != .edit || saving).keyboardShortcut("s") }
         }
     }
     private func attempt(_ f: () throws -> Void) { do { try f() } catch { self.error = error.localizedDescription } }
@@ -329,6 +376,7 @@ struct PDFEditorView: View {
         Task { do { try await s.save(); Busy.shared.say(s.signed ? L("Cópia salva. O original assinado não mudou.") : L("PDF salvo")); if close { dismiss() } } catch { self.error = error.localizedDescription }; saving = false }
     }
 }
+private struct EditProblem: ViewModifier { @ObservedObject var e: PageEditor; func body(content: Content) -> some View { content.alert("Editar PDF", isPresented: Binding(get: { e.problem != nil }, set: { if !$0 { e.problem = nil } })) { Button("OK", role: .cancel) {} } message: { Text(e.problem ?? "") } } }
 private extension View { func floating(_ p: Palette) -> some View { padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(p.text.opacity(0.08))).shadow(color: .black.opacity(0.18), radius: 14, y: 5) } }
 
 private struct PDFSidebar: View {
@@ -339,7 +387,7 @@ private struct PDFSidebar: View {
         VStack(spacing: 0) {
             if session.document?.outlineRoot != nil { Picker("Painel", selection: $outline) { Text("Páginas").tag(false); Text("Sumário").tag(true) }.pickerStyle(.segmented).padding(8) }
             if outline { List(rows) { r in Button { if let d = r.to { session.view.go(to: d) } } label: { Text(r.title).font(.footnote).padding(.leading, CGFloat(r.level) * 10) }.buttonStyle(.plain) }.listStyle(.plain).scrollContentBackground(.hidden) }
-            else { Thumbs(view: session.view) }
+            else { PageThumbs(s: session) }
         }
     }
     private var rows: [Row] {
@@ -348,81 +396,4 @@ private struct PDFSidebar: View {
         if let r = session.document?.outlineRoot { walk(r, 0) }
         return out
     }
-    private struct Thumbs: UIViewRepresentable {
-        let view: PDFView
-        func makeUIView(context: Context) -> PDFThumbnailView { let t = PDFThumbnailView(); t.pdfView = view; t.layoutMode = .vertical; t.thumbnailSize = CGSize(width: 130, height: 170); t.backgroundColor = .clear; return t }
-        func updateUIView(_: PDFThumbnailView, context: Context) {}
-    }
 }
-
-/// Grade de páginas: reordenar, girar, excluir, inserir e extrair.
-struct PageOrganizer: View {
-    let document: PDFDocument, name: String
-    let changed: () -> Void
-    @State private var pages: [PDFPage] = []
-    @State private var picked: Set<ObjectIdentifier> = []
-    @State private var inserting = false
-    @State private var error: String?
-    @State private var version = 0
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.palette) private var p
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 16)], spacing: 18) {
-                    ForEach(Array(pages.enumerated()), id: \.element) { n, page in
-                        let on = picked.contains(ObjectIdentifier(page))
-                        VStack(spacing: 6) {
-                            Image(uiImage: page.thumbnail(of: CGSize(width: 260, height: 340), for: .cropBox)).resizable().scaledToFit().frame(height: 170).background(.white).clipShape(RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(on ? p.accent : p.text.opacity(0.12), lineWidth: on ? 4 : 1)).overlay(alignment: .topTrailing) { if on { Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, p.accent).font(.title3).padding(6) } }
-                                .id("\(version)-\(page.rotation)")
-                            Text(verbatim: "\(n + 1)").font(.caption.monospacedDigit()).foregroundStyle(p.dim)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture { if on { picked.remove(ObjectIdentifier(page)) } else { picked.insert(ObjectIdentifier(page)) } }
-                        .accessibilityElement(children: .ignore).accessibilityLabel(L("página {0}", n + 1)).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-                        .draggable("gcp-page-\(n)")
-                        .dropDestination(for: String.self) { s, _ in guard let f = s.first, f.hasPrefix("gcp-page-"), let i = Int(f.dropFirst(9)) else { return false }; move(i, n); return true }
-                    }
-                }.padding(20)
-            }
-            .background(p.background).navigationTitle("Páginas").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Concluir") { dismiss() } }
-                ToolbarItem(placement: .cancellationAction) { Button(picked.count == pages.count ? "Limpar" : "Selecionar tudo") { picked = picked.count == pages.count ? [] : Set(pages.map(ObjectIdentifier.init)) } }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button("Girar", systemImage: "rotate.right") { for q in chosen { q.rotation = (q.rotation + 90) % 360 }; touch() }.disabled(picked.isEmpty)
-                    Spacer()
-                    Button("Mover para o início", systemImage: "arrow.up.to.line") { let c = chosen; for (n, q) in c.enumerated() { document.removePage(at: document.index(for: q)); document.insert(q, at: n) }; touch() }.disabled(picked.isEmpty)
-                    Spacer()
-                    Button("Extrair", systemImage: "doc.badge.plus") { extract() }.disabled(picked.isEmpty)
-                    Spacer()
-                    Button("Inserir PDF", systemImage: "plus.rectangle.on.rectangle") { inserting = true }
-                    Spacer()
-                    Button("Excluir", systemImage: "trash", role: .destructive) { for q in chosen { document.removePage(at: document.index(for: q)) }; touch() }.disabled(picked.isEmpty || picked.count == pages.count)
-                }
-            }
-            .fileImporter(isPresented: $inserting, allowedContentTypes: [.pdf]) { r in
-                do {
-                    let u = try r.get(), ok = u.startAccessingSecurityScopedResource(); defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                    let d = try PDFEngine.open(u), at = chosen.last.map { document.index(for: $0) + 1 } ?? document.pageCount
-                    for i in 0..<d.pageCount { if let q = d.page(at: i)?.copy() as? PDFPage { document.insert(q, at: at + i) } }
-                    touch()
-                } catch { self.error = error.localizedDescription }
-            }
-            .alert("PDF", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) {} } message: { Text(error ?? "") }
-        }.onAppear(perform: load)
-    }
-    private var chosen: [PDFPage] { pages.filter { picked.contains(ObjectIdentifier($0)) } }
-    private func load() { pages = (0..<document.pageCount).compactMap { document.page(at: $0) } }
-    private func touch() { load(); let all = Set(pages.map(ObjectIdentifier.init)); picked.formIntersection(all); version += 1; changed() }
-    private func move(_ a: Int, _ b: Int) { guard a != b, let q = document.page(at: a) else { return }; document.removePage(at: a); document.insert(q, at: b); touch() }
-    private func extract() {
-        do {
-            let d = PDFDocument(); for q in chosen { if let c = q.copy() as? PDFPage { d.insert(c, at: d.pageCount) } }
-            let dir = try TempFolder.make(), u = dir.appendingPathComponent((name as NSString).deletingPathExtension + " - " + L("extraído") + ".pdf")
-            try PDFEngine.write(d, u); Transfers.shared.save([u], to: Explorer.shared.output, title: L("Extrair páginas"), cleanup: dir); Busy.shared.say(L("Páginas salvas em um novo PDF")); picked = []
-        } catch { self.error = error.localizedDescription }
-    }
-}
-
