@@ -37,7 +37,7 @@ As capturas podem ser reproduzidas pelo workflow [Capturas do iPad](https://gith
 2. No iPad, importe o arquivo pelo **SideStore**. O SideStore assina o IPA durante a instalação.
 3. Abra **GCP Explorer** na Tela de Início.
 
-O app requer **iPadOS 17 ou posterior**. Para compilar o projeto, use **Xcode 26.6**.
+O app requer **iPadOS 17 ou posterior**. Para compilar o projeto, use **Xcode 26.3 ou posterior**.
 
 ## Compilação
 
