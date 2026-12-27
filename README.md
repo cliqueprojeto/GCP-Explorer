@@ -29,6 +29,8 @@ O GCP Explorer reúne arquivos locais e atalhos para pastas conectadas pelo app 
 
 <img src="Screenshots/01-arquivos.png" width="820" alt="Meu Espaço e a barra lateral do GCP Explorer no iPad">
 
+<img src="Screenshots/02-configuracoes.png" width="820" alt="Configurações de aparência, idioma e permissões no iPad">
+
 As capturas podem ser reproduzidas pelo workflow [Capturas do iPad](https://github.com/cliqueprojeto/GCP-Explorer/actions/workflows/capture-ipad.yml).
 
 ## Download e instalação
