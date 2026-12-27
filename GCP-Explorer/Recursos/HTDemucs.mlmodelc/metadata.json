@@ -1,0 +1,95 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "storagePrecision" : "Mixed (Float32, Int8)",
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 16 × 2048 × 336)",
+        "shortDescription" : "",
+        "shape" : "[1, 16, 2048, 336]",
+        "name" : "outSpec",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 8 × 343980)",
+        "shortDescription" : "",
+        "shape" : "[1, 8, 343980]",
+        "name" : "outWave",
+        "type" : "MultiArray"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 8,
+    "mlProgramOperationTypeHistogram" : {
+      "Split" : 48,
+      "Ios17.mul" : 184,
+      "Identity" : 2,
+      "Ios17.linear" : 60,
+      "Ios17.transpose" : 78,
+      "Ios16.constexprAffineDequantize" : 145,
+      "Ios17.conv" : 92,
+      "Ios17.matmul" : 20,
+      "Ios16.sigmoid" : 48,
+      "Ios17.add" : 137,
+      "Ios17.convTranspose" : 8,
+      "Ios17.sliceByIndex" : 8,
+      "Ios16.softmax" : 10,
+      "Ios16.gelu" : 56,
+      "Ios17.reshape" : 334,
+      "Ios17.layerNorm" : 100,
+      "Pad" : 3
+    },
+    "computePrecision" : "Mixed (Float32, Int32)",
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "14.0",
+      "tvOS" : "17.0",
+      "visionOS" : "1.0",
+      "watchOS" : "10.0",
+      "iOS" : "17.0",
+      "macCatalyst" : "17.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_mlProgram"
+    },
+    "userDefinedMetadata" : {
+      "com.github.apple.coremltools.version" : "8.1",
+      "com.github.apple.coremltools.source" : "milinternal"
+    },
+    "inputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 4 × 2048 × 336)",
+        "shortDescription" : "",
+        "shape" : "[1, 4, 2048, 336]",
+        "name" : "spec",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 1 × 2 × 343980)",
+        "shortDescription" : "",
+        "shape" : "[1, 2, 343980]",
+        "name" : "wave",
+        "type" : "MultiArray"
+      }
+    ],
+    "generatedClassName" : "HT32q",
+    "method" : "predict"
+  }
+]

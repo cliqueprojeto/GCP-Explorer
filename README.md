@@ -4,49 +4,54 @@
 
 # GCP Explorer
 
-**Gerenciador de arquivos para iPad, com navegação em duas colunas e visualização nativa de documentos.**
+**Arquivos, nuvens, PDFs, digitalização, assinatura e mídia em um só app para iPad. Sem assinatura, sem anúncios e sem conta própria.**
 
 Desenvolvido por **Bruno Albertini** · [Gestão Cultural Pro](https://gestaoculturalpro.com.br)
 
-[Baixar o IPA](https://github.com/cliqueprojeto/GCP-Explorer/releases/latest) · [Ver as telas](#capturas-de-tela) · [Licença](LICENSE)
+[Baixar o IPA](https://github.com/cliqueprojeto/GCP-Explorer/releases/latest) · [Instalar](#instalação-pelo-sidestore) · [Licença](#licença)
 
 </div>
 
-## Sobre
+## O que ele faz
 
-O GCP Explorer reúne arquivos locais e atalhos para pastas conectadas pelo app Arquivos. A barra lateral dá acesso ao espaço do aplicativo, às pastas conectadas e às configurações. O painel principal mostra o conteúdo da pasta selecionada.
+- **Arquivos:** dois painéis, arrastar e soltar, busca, etiquetas, Lixeira de 30 dias e renomear em lote.
+- **Nuvens e servidores:** Google Drive, OneDrive, Dropbox, WebDAV (Nextcloud, Koofr, pCloud, NAS), FTP e as pastas do app Arquivos, como iCloud Drive, pendrive e SMB.
+- **Compactados:** abre ZIP, RAR, 7z, TAR, GZ, ISO e outros; cria ZIP, ZIP com senha e 7z.
+- **PDF:** anotar, juntar, dividir, compactar, numerar, proteger, reconhecer texto, organizar páginas e converter imagens, Office e Word.
+- **Digitalização:** encontra a página sozinha, corrige a perspectiva e aplica filtros. Várias páginas por documento e PDF pesquisável.
+- **Assinatura:** banco de assinaturas e rubricas, assinatura digital com certificado A1 (.pfx ou .p12) e conferência de PDFs assinados.
+- **Mídia:** visualizador e editor de fotos, player, editor e gravador de áudio, editor de filmes, conversor e músicas.
+- **Ferramentas rápidas:** mudam conforme o arquivo escolhido e podem ser fixadas no Início.
+- **Assistente opcional:** resume, traduz e responde sobre documentos com a sua própria chave de IA, inclusive de provedores com plano gratuito.
+- **Fora do app:** recebe arquivos por Abrir com e Compartilhar e oferece ações no app Atalhos.
 
-## Funcionalidades
+<p align="center">
+<img src="Screenshots/01-inicio.png" width="31%" alt="Início com ferramentas rápidas"> <img src="Screenshots/02-arquivos.png" width="31%" alt="Arquivos em dois painéis"> <img src="Screenshots/03-ferramentas.png" width="31%" alt="Todas as ferramentas">
+<br><img src="Screenshots/04-pdf.png" width="31%" alt="Editor de PDF"> <img src="Screenshots/05-compartilhar.png" width="31%" alt="Ações rápidas ao receber um arquivo"> <img src="Screenshots/06-contas.png" width="31%" alt="Nuvens e servidores">
+</p>
 
-- **Arquivos e pastas** — navegue, crie pastas, importe itens e compartilhe ou exclua arquivos pelo menu de contexto.
-- **Pastas conectadas** — escolha pastas pelo seletor do iPadOS e mantenha atalhos na barra lateral.
-- **Prévia de documentos** — abra arquivos compatíveis no Quick Look sem sair do navegador.
-- **Acesso pelo sistema** — use o app Arquivos ou o compartilhamento de arquivos do Finder para acessar os documentos do GCP Explorer.
-- **Aparência e idioma** — escolha entre cinco temas e use o app em português, inglês ou espanhol.
-- **Ecossistema GCP** — a barra lateral reserva espaço para GCP PDF e GCP Fluid Mídia. As integrações estão previstas para versões futuras.
+## Instalação pelo SideStore
 
-## Capturas de tela
+1. Baixe o IPA na [página de Releases](https://github.com/cliqueprojeto/GCP-Explorer/releases/latest).
+2. No SideStore, abra **My Apps**, toque em **+** e escolha o arquivo.
+3. Abra o **GCP Explorer** e libere os acessos na tela de boas-vindas.
 
-<img src="Screenshots/01-arquivos.png" width="820" alt="Meu Espaço e a barra lateral do GCP Explorer no iPad">
+A conta Apple gratuita permite **três apps instalados por sideload**, contando o próprio SideStore. Se a instalação falhar com aviso de limite, remova um deles. O GCP Explorer já traz os recursos do GCP-Fluid Mídia; exporte a biblioteca antes de remover o outro app.
 
-<img src="Screenshots/02-configuracoes.png" width="820" alt="Configurações de aparência, idioma e permissões no iPad">
+Requer iPadOS 17 ou posterior.
 
-As capturas podem ser reproduzidas pelo workflow [Capturas do iPad](https://github.com/cliqueprojeto/GCP-Explorer/actions/workflows/capture-ipad.yml).
+## Limites conhecidos
 
-## Download e instalação
-
-1. Baixe o arquivo `GCP-Explorer-unsigned.ipa` na [página de Releases](https://github.com/cliqueprojeto/GCP-Explorer/releases/latest).
-2. No iPad, importe o arquivo pelo **SideStore**. O SideStore assina o IPA durante a instalação.
-3. Abra **GCP Explorer** na Tela de Início.
-
-O app requer **iPadOS 17 ou posterior**. Para compilar o projeto, use **Xcode 26.3 ou posterior**.
+- RAR e 7z **com senha** não abrem. Arquivos RAR não podem ser criados.
+- FTP não usa criptografia: prefira na sua rede. SFTP não está disponível.
+- Google Drive, OneDrive e Dropbox pedem um cadastro gratuito de aplicativo, uma única vez. O app mostra o passo a passo.
+- A assinatura digital usa certificado A1, sem carimbo de tempo de terceiros. Confira a validade no [validador do ITI](https://validar.iti.gov.br).
+- O texto original de um PDF não é editado aqui; use o GCP-PDF.
 
 ## Compilação
 
-Abra `GCP-Explorer.xcodeproj` no Xcode, escolha o esquema **GCP-Explorer** e execute no simulador de iPad. Na aba [Actions](https://github.com/cliqueprojeto/GCP-Explorer/actions), o workflow **Build iOS IPA (unsigned)** gera o artefato `GCP-Explorer-unsigned-ipa`. Cada push na `main` executa **Release IPA (unsigned)** e anexa o IPA à página de Releases.
+Abra `GCP-Explorer.xcodeproj` no Xcode 26.3 ou posterior e execute o esquema **GCP-Explorer** em um simulador de iPad. O workflow **Build iOS IPA (unsigned)** gera o IPA sem assinatura; cada push na `main` publica uma nova versão.
 
 ## Licença
 
-Copyright © 2026 Bruno Albertini. Todos os direitos reservados. Consulte os [termos da licença](LICENSE).
-
-**Desenvolvido por Bruno Albertini** · [Gestão Cultural Pro](https://gestaoculturalpro.com.br)
+Copyright © 2026 Bruno Albertini. Consulte os [termos da licença](LICENSE). O módulo de mídia vem do [GCP-Fluid Mídia](https://github.com/cliqueprojeto/GCP-Fluid-Midia), do mesmo autor, sob GPL-3.0.
