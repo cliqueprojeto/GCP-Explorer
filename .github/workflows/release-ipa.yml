@@ -1,0 +1,42 @@
+name: Release IPA (unsigned)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-ios-ipa.yml
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GCP-Explorer-unsigned-ipa
+          path: dist
+      - name: Publicar no GitHub Releases
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}"
+          ipa="dist/GCP-Explorer-unsigned.ipa"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$ipa" --clobber
+          else
+            gh release create "$tag" "$ipa" \
+              --target "$GITHUB_SHA" \
+              --title "GCP Explorer · build ${GITHUB_RUN_NUMBER}" \
+              --notes "IPA sem assinatura para instalação via SideStore. Desenvolvido por Bruno Albertini." \
+              --generate-notes
+          fi

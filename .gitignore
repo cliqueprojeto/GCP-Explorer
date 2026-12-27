@@ -1,0 +1,24 @@
+# Xcode
+DerivedData/
+build/
+*.xcuserdatad
+*.xcworkspace/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# SwiftPM
+.swiftpm/
+.build/
+
+# User data
+*.DS_Store
+
+# Fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+
+# Pacotes locais
+*.ipa
+*.xcarchive
+*.xcresult
