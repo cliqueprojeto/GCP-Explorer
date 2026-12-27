@@ -40,8 +40,8 @@ final class GCP_ExplorerUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(pt-BR)", "-AppleLocale", "pt_BR"]
         app.launch()
 
-        let settings = app.staticTexts["Configurações"].firstMatch
-        let englishSettings = app.staticTexts["Settings"].firstMatch
+        let settings = app.buttons["Configurações"].firstMatch
+        let englishSettings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 25) || englishSettings.waitForExistence(timeout: 5))
         captureScreen("01-arquivos")
 
